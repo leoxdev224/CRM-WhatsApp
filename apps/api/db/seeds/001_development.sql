@@ -5,7 +5,7 @@ ON CONFLICT (id) DO UPDATE SET
   slug = EXCLUDED.slug;
 
 INSERT INTO users (id, organization_id, email, display_name, role) VALUES
-  ('11111111-1111-4111-8111-111111111111', '99999999-9999-4999-8999-999999999999', 'admin@example.test', 'Admin demo', 'admin'),
+  ('11111111-1111-4111-8111-111111111111', '99999999-9999-4999-8999-999999999999', 'admin@example.test', 'Operador demo principal', 'operator'),
   ('22222222-2222-4222-8222-222222222222', '99999999-9999-4999-8999-999999999999', 'operador@example.test', 'Operador demo', 'operator')
 ON CONFLICT (id) DO UPDATE SET
   organization_id = EXCLUDED.organization_id,

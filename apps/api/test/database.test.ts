@@ -1,7 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
+
+test('la migración conserva credenciales y requisito de MFA de cuentas anteriores', async () => {
+  const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE TEMP TABLE users (
+      role TEXT NOT NULL CHECK (role IN ('admin', 'operator')), organization_id UUID NOT NULL,
+      password_hash TEXT, mfa_secret_encrypted TEXT, mfa_last_counter BIGINT
+    )`);
+    await client.query(`INSERT INTO users VALUES
+      ('admin', gen_random_uuid(), 'hash anterior', 'secreto cifrado anterior', 15),
+      ('operator', gen_random_uuid(), 'hash operador', NULL, NULL)`);
+    await client.query(await readFile(new URL('../db/migrations/012_platform_roles.sql', import.meta.url), 'utf8'));
+    const { rows } = await client.query('SELECT role,password_hash,mfa_secret_encrypted,mfa_last_counter,mfa_required FROM users ORDER BY password_hash');
+    assert.deepEqual(rows, [
+      { role: 'operator', password_hash: 'hash anterior', mfa_secret_encrypted: 'secreto cifrado anterior', mfa_last_counter: '15', mfa_required: true },
+      { role: 'operator', password_hash: 'hash operador', mfa_secret_encrypted: null, mfa_last_counter: null, mfa_required: false },
+    ]);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
+});
 
 test('ready comprueba una conexión real con PostgreSQL y cierra el pool al apagar', async (t) => {
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000, query_timeout: 3000 });

@@ -8,6 +8,7 @@ import type { WhatsAppIngestion } from './ingestion.js';
 import type { WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
 import { checkExitIp, closeProxyAgents, createProxyAgents, decryptProxy } from './proxy.js';
 import type { ProxyAgents } from './proxy.js';
+import { resolveWhatsAppWebVersion } from './version.js';
 
 type Entry = { socket?: WASocket; qr: string | null; qrAt: number; state: 'starting' | 'qr' | 'connected' | 'disconnected' | 'duplicate' | 'duplicate_cleanup_failed'; saving: Promise<void>; proxy?: ProxyAgents };
 
@@ -134,8 +135,11 @@ export class WhatsAppManager {
       entry.proxy = await this.prepareProxy(id);
       if (this.entries.get(id) !== entry) { await closeProxyAgents(entry.proxy); return; }
       const auth = await createAuthStore(this.pool, id);
+      const version = await resolveWhatsAppWebVersion(entry.proxy?.dispatcher);
+      if (this.entries.get(id) !== entry) return;
       const socket = makeWASocket({
         auth: auth.state, logger: pino({ level: 'silent' }), syncFullHistory: false,
+        ...(version ? { version } : {}),
         // Con proxy, los tres caminos de red salen por él: WebSocket, subida de media y fetch (media, app-state, historial).
         ...(entry.proxy ? { agent: entry.proxy.agent, fetchAgent: entry.proxy.fetchAgent, options: { dispatcher: entry.proxy.dispatcher } as RequestInit } : {}),
       });

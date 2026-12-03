@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { App, ChannelList } from '../src/App.js';
+import { App, ChannelList, Workspace } from '../src/App.js';
+import { InvitationForm } from '../src/AcceptInvitation.js';
 import { ConversationList } from '../src/Inbox.js';
 import { MessageList } from '../src/Chat.js';
 
@@ -9,7 +10,29 @@ test('la pantalla inicial muestra el formulario de acceso', () => {
   const html = renderToStaticMarkup(<App />);
   assert.match(html, /Correo electrónico/);
   assert.match(html, /Contraseña/);
+  assert.doesNotMatch(html, /one-time-code/);
   assert.match(html, /<h1>Bienvenido de nuevo<\/h1>/);
+});
+
+test('la navegación presenta Empresas a la máster y Canales al operador', () => {
+  const props = { token: 'prueba', name: 'Usuario', onLogout() {} };
+  const master = renderToStaticMarkup(<Workspace {...props} role="platform_admin" />);
+  assert.match(master, /<h1[^>]*>Empresas<\/h1>/);
+  assert.doesNotMatch(master, /Administrar canales/);
+  const operator = renderToStaticMarkup(<Workspace {...props} role="operator" />);
+  assert.match(operator, /Bandeja/);
+  assert.match(operator, /Administrar canales/);
+  assert.doesNotMatch(operator, /Crear empresa/);
+});
+
+test('la invitación permite activar la cuenta con nombre y contraseña', () => {
+  const html = renderToStaticMarkup(<InvitationForm details={{
+    organization: 'CityWin', email: 'operador@example.test',
+  }} busy={false} onSubmit={() => {}} />);
+  assert.match(html, /CityWin/);
+  assert.match(html, /operador@example.test/);
+  assert.doesNotMatch(html, /one-time-code/);
+  assert.match(html, /Contraseña/);
 });
 
 test('el historial distingue mensajes y deja claro un envío incierto', () => {

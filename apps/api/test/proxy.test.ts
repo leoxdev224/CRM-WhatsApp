@@ -56,7 +56,7 @@ test('checkExitIp sale por el proxy configurado y falla cerrado si no responde',
 
 function adminApp(t: { after: (fn: () => unknown) => void }, active: boolean) {
   const updates: unknown[][] = [];
-  const principal = { id: '11111111-1111-4111-8111-111111111111', organization_id: '22222222-2222-4222-8222-222222222222', role: 'admin', display_name: 'Admin' };
+  const principal = { id: '11111111-1111-4111-8111-111111111111', organization_id: '22222222-2222-4222-8222-222222222222', role: 'operator', display_name: 'Operador' };
   const pool = { query: async (sql: string, params: unknown[] = []) => {
     if (sql.includes('FROM auth_sessions')) return { rows: [principal], rowCount: 1 };
     if (sql.includes('FROM channel_accounts WHERE id=$1 AND organization_id=$2')) return { rows: [{ id: channel }], rowCount: 1 };

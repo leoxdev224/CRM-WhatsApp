@@ -90,3 +90,17 @@ input::placeholder { color: #82928a; }
 .detail-list { list-style: none; padding: 0; max-height: 180px; overflow: auto; }
 .detail-list li { padding: 7px 0; border-bottom: 1px solid #dce7df; }
 .detail-list p { white-space: pre-wrap; }
+.platform { max-width: 970px; }
+.platform-section { background: #fff; border: 1px solid #e1e9e2; border-radius: 12px; padding: 22px; margin-bottom: 20px; }
+.platform-section h2 { margin: 0 0 16px; font-size: 17px; }
+.platform-section h3 { margin: 22px 0 10px; font-size: 14px; }
+.platform-section p { font-size: 13px; color: #52675c; }
+.platform-section .channel-form:last-child { margin-bottom: 0; }
+.platform-select { display: grid; gap: 6px; max-width: 360px; margin-bottom: 16px; color: #52675c; font-size: 12px; font-weight: 650; }
+.platform-select select { min-height: 42px; border: 1px solid #d6e0d8; background: #fff; border-radius: 7px; padding: 9px 11px; font-size: 13px; }
+.platform-list { list-style: none; margin: 0; padding: 0; }
+.platform-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; border-top: 1px solid #e7ede8; padding: 12px 0; overflow-wrap: anywhere; }
+.platform-list small { display: block; color: #52675c; }
+.platform-action { background: #fff; color: #24553f; border: 1px solid #c7d8ce; border-radius: 7px; min-height: 38px; padding: 7px 12px; font-size: 13px; font-weight: 650; }
+.platform-action:hover:not(:disabled) { background: #eef5ef; }
+.login-form #invitation-password { margin-top: -12px; color: #52675c; }

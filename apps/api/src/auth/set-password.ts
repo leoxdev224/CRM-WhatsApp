@@ -14,10 +14,10 @@ try {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const actor = await client.query("SELECT 1 FROM users WHERE id=$1 AND role='platform_admin' AND status='active'", [actorId]);
+    if (!actor.rowCount) throw new Error('Cuenta máster responsable no válida.');
     const result = await client.query('UPDATE users SET password_hash = $1 WHERE lower(email) = $2 RETURNING id, organization_id', [hash, email]);
     if (result.rowCount !== 1) throw new Error('Usuario no encontrado.');
-    const actor = await client.query("SELECT 1 FROM users WHERE id=$1 AND organization_id=$2 AND role='admin' AND status='active'", [actorId, result.rows[0].organization_id]);
-    if (!actor.rowCount) throw new Error('Administrador responsable no válido para esta organización.');
     await client.query("INSERT INTO security_audit (organization_id,actor_id,action,target_id,http_status) VALUES ($1,$2,'credential.password_reset',$3,200)", [result.rows[0].organization_id, actorId, result.rows[0].id]);
     await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [result.rows[0].id]);
     await client.query('DELETE FROM auth_login_attempts WHERE identity_hash = encode(sha256(convert_to($1, \'UTF8\')), \'hex\')', [email]);

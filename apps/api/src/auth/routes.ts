@@ -2,13 +2,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
-import { decryptSecret, verifyCode } from './totp.js';
+import { registerPlatformRoutes } from './platform.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
 import { checkExitIp, closeProxyAgents, createProxyAgents, encryptProxy, maskProxy, parseProxyUrl } from '../whatsapp/proxy.js';
 
-type Principal = { id: string; organization_id: string; role: 'admin' | 'operator'; display_name: string };
+type Principal = { id: string; display_name: string } & (
+  { role: 'operator'; organization_id: string } | { role: 'platform_admin'; organization_id: null }
+);
 declare module 'fastify' { interface FastifyRequest { principal: Principal | null } }
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -39,7 +41,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   });
 
   app.post('/api/auth/login', async (request, reply) => {
-    const body = request.body as { email?: unknown; password?: unknown; code?: unknown } | null;
+    const body = request.body as { email?: unknown; password?: unknown } | null;
     if (typeof body?.email !== 'string' || typeof body.password !== 'string' || body.email.length > 254 || body.password.length > 1024 || !body.email.trim()) {
       return reply.code(400).send({ error: 'Datos inválidos' });
     }
@@ -56,20 +58,16 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
         await client.query('COMMIT');
         return reply.code(429).send({ error: 'Demasiados intentos. Intentalo más tarde.' });
       }
-      const result = await client.query<Principal & { password_hash: string | null; mfa_secret_encrypted: string | null; mfa_last_counter: string | null }>(
-        `SELECT u.id, u.organization_id, u.role, u.display_name, u.password_hash, u.mfa_secret_encrypted, u.mfa_last_counter
-         FROM users u JOIN organizations o ON o.id = u.organization_id
-         WHERE lower(u.email) = $1 AND u.status = 'active' AND o.status = 'active' FOR UPDATE OF u`, [email],
+      const result = await client.query<Principal & { password_hash: string | null }>(
+        `SELECT u.id, u.organization_id, u.role, u.display_name, u.password_hash
+         FROM users u LEFT JOIN organizations o ON o.id = u.organization_id
+         WHERE lower(u.email) = $1 AND u.status = 'active' AND (u.role = 'platform_admin' OR o.status = 'active')
+         FOR UPDATE OF u`, [email],
       );
       const user = result.rows[0];
       const placeholder = 'scrypt:00000000000000000000000000000000:' + '0'.repeat(128);
       const valid = await verifyPassword(body.password, user?.password_hash ?? placeholder);
-      let counter: number | null = null;
-      if (user && user.role === 'admin' && valid && user.mfa_secret_encrypted && typeof body.code === 'string') {
-        counter = verifyCode(decryptSecret(user.mfa_secret_encrypted), body.code);
-        if (counter !== null && user.mfa_last_counter !== null && counter <= Number(user.mfa_last_counter)) counter = null;
-      }
-      if (!user || !user.password_hash || !valid || (user.role === 'admin' && counter === null)) {
+      if (!user || !user.password_hash || !valid) {
         await client.query(`UPDATE auth_login_attempts SET
           failures = CASE WHEN window_started_at < now() - interval '15 minutes' THEN 1 ELSE failures + 1 END,
           locked_until = CASE WHEN window_started_at >= now() - interval '15 minutes' AND failures + 1 >= 5 THEN now() + interval '15 minutes' ELSE NULL END,
@@ -78,9 +76,8 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
         await client.query('COMMIT');
         return reply.code(401).send({ error: 'Credenciales inválidas' });
       }
-      if (counter !== null) await client.query('UPDATE users SET mfa_last_counter = $1 WHERE id = $2', [counter, user.id]);
       const token = randomBytes(32).toString('hex');
-      await client.query("INSERT INTO auth_sessions (token_hash, user_id, expires_at, mfa_verified) VALUES ($1, $2, now() + interval '8 hours', $3)", [digest(token), user.id, counter !== null]);
+      await client.query("INSERT INTO auth_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '8 hours')", [digest(token), user.id]);
       await client.query("INSERT INTO security_audit (organization_id,actor_id,action,http_status) VALUES ($1,$2,'login',200)", [user.organization_id, user.id]);
       await client.query('DELETE FROM auth_login_attempts WHERE identity_hash = $1', [key]);
       await client.query('COMMIT');
@@ -97,9 +94,9 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     const token = sessionToken(request);
     if (!token) { await reply.code(401).send({ error: 'Sesión requerida' }); return; }
     const result = await pool.query<Principal>(`SELECT u.id, u.organization_id, u.role, u.display_name
-      FROM auth_sessions s JOIN users u ON u.id = s.user_id JOIN organizations o ON o.id = u.organization_id
-      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active' AND o.status = 'active'
-        AND (u.role <> 'admin' OR (u.mfa_secret_encrypted IS NOT NULL AND s.mfa_verified))`, [digest(token)]);
+      FROM auth_sessions s JOIN users u ON u.id = s.user_id LEFT JOIN organizations o ON o.id = u.organization_id
+      WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active'
+        AND (u.role = 'platform_admin' OR o.status = 'active')`, [digest(token)]);
     if (!result.rows[0]) { await reply.code(401).send({ error: 'Sesión inválida o vencida' }); return; }
     request.principal = result.rows[0];
     const action = auditedRoutes[request.method + ' ' + request.routeOptions.url];
@@ -110,20 +107,30 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
       catch { request.log.error({ code: 'security_audit_write_failed' }, 'No se pudo guardar la auditoría'); await reply.code(503).send({ error: 'Auditoría no disponible' }); }
     }
   }
+  async function requireOperator(request: FastifyRequest, reply: FastifyReply) {
+    await authenticate(request, reply);
+    if (!reply.sent && request.principal?.role !== 'operator') await reply.code(403).send({ error: 'Permiso denegado' });
+  }
+  async function requirePlatformAdmin(request: FastifyRequest, reply: FastifyReply) {
+    await authenticate(request, reply);
+    if (!reply.sent && request.principal?.role !== 'platform_admin') await reply.code(403).send({ error: 'Permiso denegado' });
+  }
+  registerPlatformRoutes(app, pool, requirePlatformAdmin);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [digest(sessionToken(request)!)]);
     return reply.code(204).send();
   });
-  app.get('/api/audit', { preHandler: authenticate }, async (request, reply) => {
-    if (request.principal!.role !== 'admin') return reply.code(403).send({ error: 'Permiso denegado' });
+  app.get('/api/audit', { preHandler: requirePlatformAdmin }, async (request, reply) => {
     const { before = '' } = request.query as { before?: unknown };
     if (typeof before !== 'string' || (before !== '' && !/^[1-9][0-9]{0,17}$/.test(before))) return reply.code(400).send({ error: 'Solicitud inválida' });
-    const result = await pool.query('SELECT id,actor_id,action,target_id,http_status,created_at FROM security_audit WHERE organization_id=$1 AND ($2=\'\' OR id < NULLIF($2,\'\')::bigint) ORDER BY id DESC LIMIT 100', [request.principal!.organization_id, before]);
+    const result = await pool.query(`SELECT id,organization_id,actor_id,action,target_id,http_status,created_at
+      FROM security_audit WHERE action LIKE 'platform.%' AND ($1='' OR id < NULLIF($1,'')::bigint)
+      ORDER BY id DESC LIMIT 100`, [before]);
     reply.header('Cache-Control', 'no-store');
     return { events: result.rows };
   });
-  app.get('/api/conversations', { preHandler: authenticate }, async (request, reply) => {
+  app.get('/api/conversations', { preHandler: requireOperator }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
     const { search = '', channel = '', status = '', operator = '', limit = '20', offset = '0' } = query;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -149,7 +156,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset)]);
     return { conversations: result.rows.slice(0, Number(limit)), hasMore: result.rows.length > Number(limit) };
   });
-  app.get('/api/inbox/options', { preHandler: authenticate }, async (request) => {
+  app.get('/api/inbox/options', { preHandler: requireOperator }, async (request) => {
     const org = request.principal!.organization_id;
     const [channels, operators] = await Promise.all([
       pool.query('SELECT id,display_name,phone_number FROM channel_accounts WHERE organization_id=$1 ORDER BY display_name,id', [org]),
@@ -159,7 +166,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   });
 
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  app.patch('/api/conversations/:id', { preHandler: authenticate }, async (request, reply) => {
+  app.patch('/api/conversations/:id', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     const body = request.body as { status?: unknown; assignedUserId?: unknown } | null;
     if (!uuidPattern.test(id) || !body || (body.status === undefined && body.assignedUserId === undefined) ||
@@ -184,7 +191,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
       return { status, assigned_user_id: assigned };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
-  app.get('/api/conversations/:id/:section', { preHandler: authenticate }, async (request, reply) => {
+  app.get('/api/conversations/:id/:section', { preHandler: requireOperator }, async (request, reply) => {
     const { id, section } = request.params as { id: string; section: string };
     if (!uuidPattern.test(id) || !['notes', 'activity'].includes(section)) return reply.code(404).send({ error: 'No encontrado' });
     const org = request.principal!.organization_id;
@@ -195,7 +202,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     reply.header('Cache-Control', 'no-store');
     return { [section]: result.rows };
   });
-  app.post('/api/conversations/:id/notes', { preHandler: authenticate }, async (request, reply) => {
+  app.post('/api/conversations/:id/notes', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     const body = request.body as { body?: unknown } | null;
     if (!uuidPattern.test(id) || typeof body?.body !== 'string' || !body.body.trim() || body.body.length > 4000) return reply.code(400).send({ error: 'Nota inválida' });
@@ -204,7 +211,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     if (!result.rowCount) return reply.code(404).send({ error: 'Conversación no encontrada' });
     return reply.code(201).send(result.rows[0]);
   });
-  app.get('/api/conversations/:id/messages', { preHandler: authenticate }, async (request, reply) => {
+  app.get('/api/conversations/:id/messages', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     const { before = '' } = request.query as { before?: string };
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -223,7 +230,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     reply.header('Cache-Control', 'no-store');
     return { current_user_id: request.principal!.id, conversation: conversation.rows[0], messages: messages.rows.slice(0, 50).reverse(), hasMore: messages.rows.length > 50 };
   });
-  app.post('/api/conversations/:id/messages', { preHandler: authenticate }, async (request, reply) => {
+  app.post('/api/conversations/:id/messages', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     const body = request.body as { id?: unknown; text?: unknown } | null;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -264,8 +271,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     return reply.code(202).send({ id: body.id, send_state: state });
     } finally { try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [id]); } finally { client.release(); } }
   });
-  app.get('/api/channels', { preHandler: authenticate }, async (request, reply) => {
-    if (request.principal!.role !== 'admin') return reply.code(403).send({ error: 'Permiso denegado' });
+  app.get('/api/channels', { preHandler: requireOperator }, async (request) => {
     const result = await pool.query<{ id: string; connection_type: string; connection_status: string }>('SELECT id, phone_number, display_name, connection_status, connection_type, proxy_label, proxy_exit_ip, proxy_checked_at FROM channel_accounts WHERE organization_id = $1', [request.principal!.organization_id]);
     return { channels: result.rows.map((channel) => {
       if (channel.connection_type !== 'whatsapp_web') return channel;
@@ -274,11 +280,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
         reconnects: live.reconnects, last_error: live.lastError, next_retry_at: live.nextRetryAt };
     }) };
   });
-  async function admin(request: FastifyRequest, reply: FastifyReply) {
-    await authenticate(request, reply);
-    if (!reply.sent && request.principal?.role !== 'admin') await reply.code(403).send({ error: 'Permiso denegado' });
-  }
-  app.post('/api/channels', { preHandler: admin }, async (request, reply) => {
+  app.post('/api/channels', { preHandler: requireOperator }, async (request, reply) => {
     const body = request.body as { displayName?: unknown } | null;
     if (typeof body?.displayName !== 'string' || !body.displayName.trim() || body.displayName.length > 100) return reply.code(400).send({ error: 'Nombre inválido' });
     const result = await pool.query<{ id: string }>("INSERT INTO channel_accounts (organization_id, display_name, connection_type, connection_status, created_by_user_id) VALUES ($1,$2,'whatsapp_web','disconnected',$3) RETURNING id", [request.principal!.organization_id, body.displayName.trim(), request.principal!.id]);
@@ -290,11 +292,11 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     const result = await pool.query("SELECT id FROM channel_accounts WHERE id=$1 AND organization_id=$2 AND connection_type='whatsapp_web'", [id, request.principal!.organization_id]);
     if (!result.rowCount) await reply.code(404).send({ error: 'Canal no encontrado' });
   }
-  app.post('/api/channels/:id/connect', { preHandler: [admin, ownChannel] }, async (request, reply) => {
+  app.post('/api/channels/:id/connect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     try { await whatsapp.start((request.params as { id: string }).id); return reply.code(202).send({ status: 'starting' }); }
     catch { return reply.code(503).send({ error: 'No se pudo iniciar la conexión. Revisá la configuración del servidor.' }); }
   });
-  app.get('/api/channels/:id/connection', { preHandler: [admin, ownChannel] }, async (request, reply) => {
+  app.get('/api/channels/:id/connection', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     const result = whatsapp.get((request.params as { id: string }).id);
     reply.header('Cache-Control', 'no-store');
     return { status: result.state, qr: result.qr ? await QRCode.toDataURL(result.qr, { errorCorrectionLevel: 'M' }) : null,
@@ -302,7 +304,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   });
   // Asigna o quita el proxy de salida de un canal. Se prueba antes de guardar y se guarda cifrado.
   // Solo con el canal detenido, para no cambiar la IP de una sesión activa.
-  app.put('/api/channels/:id/proxy', { preHandler: [admin, ownChannel] }, async (request, reply) => {
+  app.put('/api/channels/:id/proxy', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     const body = request.body as { proxyUrl?: unknown } | null;
     if (whatsapp.isActive(id)) return reply.code(409).send({ error: 'Desconectá el canal antes de cambiar su proxy.' });
@@ -323,7 +325,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     await pool.query('UPDATE channel_accounts SET proxy_encrypted=$2, proxy_label=$3, proxy_exit_ip=$4, proxy_checked_at=now() WHERE id=$1', [id, encrypted, maskProxy(config), exitIp]);
     return reply.code(200).send({ proxy: { label: maskProxy(config), exitIp } });
   });
-  app.post('/api/channels/:id/disconnect', { preHandler: [admin, ownChannel] }, async (request, reply) => {
+  app.post('/api/channels/:id/disconnect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     try { await whatsapp.disconnect((request.params as { id: string }).id); return reply.code(204).send(); }
     catch { return reply.code(409).send({ error: 'No se pudo desvincular. Comprobá el estado e intentá nuevamente.' }); }
   });

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
+import { Platform } from './Platform.js';
+import { AcceptInvitation } from './AcceptInvitation.js';
 
 function sessionStorageOrNull(): Storage | null {
   try { return typeof window === 'undefined' ? null : window.sessionStorage; } catch { return null; }
@@ -9,6 +11,10 @@ function sessionStorageOrNull(): Storage | null {
 
 function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
+}
+
+function readInvitation(): string | null {
+  return typeof window === 'undefined' ? null : new URLSearchParams(window.location.hash.slice(1)).get('invite');
 }
 
 type Channel = { id: string; phone_number: string | null; display_name: string; connection_status: string; connection_type?: string; proxy_label?: string | null; proxy_exit_ip?: string | null; proxy_checked_at?: string | null; reconnects?: number; last_error?: string | null; next_retry_at?: number | null };
@@ -115,26 +121,91 @@ function ChannelManager({ token, channels, refresh }: { token: string; channels:
   </section>;
 }
 
-export function App() {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [code, setCode] = useState('');
-  const [token, setToken] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
+function OperatorWorkspace({ token, channelsOpen, setChannelsOpen }: {
+  token: string; channelsOpen: boolean; setChannelsOpen: (open: boolean) => void;
+}) {
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [channelError, setChannelError] = useState('');
   const [revision, setRevision] = useState(0);
   const refreshChannels = useCallback(async () => { setRevision((value) => value + 1); }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setChannelError('');
+    void fetch('/api/channels', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('No se pudieron cargar los canales.');
+        return response.json() as Promise<{ channels: Channel[] }>;
+      })
+      .then(data => { if (!controller.signal.aborted) setChannels(data.channels); })
+      .catch((err: unknown) => { if (!controller.signal.aborted) setChannelError(err instanceof Error ? err.message : 'No se pudieron cargar los canales.'); });
+    return () => controller.abort();
+  }, [token, revision]);
+
+  return <><Inbox token={token} />
+    <details id="channel-settings" className="channel-settings" open={channelsOpen} onToggle={event => setChannelsOpen(event.currentTarget.open)}>
+      <summary>Administrar canales <span>Conexiones y números de WhatsApp</span></summary>
+      <div className="channel-settings-content">
+        {channelError ? <p role="alert">{channelError}</p> : channels
+          ? <><ChannelList channels={channels} /><ChannelManager token={token} channels={channels} refresh={refreshChannels} /></>
+          : <p role="status">Cargando canales…</p>}
+      </div>
+    </details>
+  </>;
+}
+
+export function Workspace({ token, name, role, error, onLogout }: {
+  token: string; name: string; role: string; error?: string; onLogout: () => void;
+}) {
+  const [channelsOpen, setChannelsOpen] = useState(false);
+  const isMaster = role === 'platform_admin';
+  const page = isMaster ? 'Empresas' : 'Bandeja';
+  const anchor = isMaster ? '#platform-title' : '#inbox-title';
+  return <div className="app-shell">
+    <aside className="sidebar"><a className="brand" href={anchor}><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5h14v10H11l-4.5 3v-3H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span><span><strong>CRM WhatsApp</strong><small>Espacio de trabajo</small></span></a>
+      <nav className="side-nav" aria-label="Navegación principal"><span className="nav-label">ESPACIO DE TRABAJO</span>
+        <a className="nav-active" href={anchor}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d={isMaster ? 'M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1' : 'M4 5h16v11H9l-5 3V5Z'} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/>{!isMaster && <path d="M8 9h8m-8 3h5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/>}</svg>{page}</a>
+        {!isMaster && <a href="#channel-settings" onClick={() => setChannelsOpen(true)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4m0-4a6 6 0 0 1-6-6V8Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>Canales</a>}
+      </nav>
+      <div className="sidebar-footer"><div className="user-avatar" aria-hidden="true">{name.trim().charAt(0).toUpperCase() || 'U'}</div><div className="user-info"><strong>{name}</strong><small>{isMaster ? 'Máster' : 'Operador'}</small></div><button className="logout-button" type="button" onClick={onLogout}>Cerrar sesión</button></div>
+    </aside>
+    <main className="workspace"><header className="workspace-top"><div><span className="top-context">CRM WhatsApp</span><span className="top-separator">/</span><span>{page}</span></div><div className="top-user">Sesión iniciada: <strong>{name}</strong></div></header>
+      <div className="workspace-content">
+        {isMaster ? <Platform token={token} /> : <OperatorWorkspace token={token} channelsOpen={channelsOpen} setChannelsOpen={setChannelsOpen} />}
+        {error && <p role="alert" className="global-error">{error}</p>}
+      </div>
+    </main>
+  </div>;
+}
+
+export function App() {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [token, setToken] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [role, setRole] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(hasSavedSession);
   const [restoreError, setRestoreError] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
-  const [channelsOpen, setChannelsOpen] = useState(false);
+  const [invitation, setInvitation] = useState(readInvitation);
 
   useEffect(() => {
-    if (!restoring) return;
+    if (invitation !== null) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, [invitation]);
+  useEffect(() => {
+    function acceptLink() {
+      const next = readInvitation();
+      if (next !== null) setInvitation(next);
+    }
+    window.addEventListener('hashchange', acceptLink);
+    return () => window.removeEventListener('hashchange', acceptLink);
+  }, []);
+
+  useEffect(() => {
+    if (!restoring || invitation !== null) return;
     const storage = sessionStorageOrNull();
     if (!storage) { setRestoring(false); return; }
     let cancelled = false;
@@ -144,21 +215,7 @@ export function App() {
       setRestoring(false);
     }).catch(() => { if (!cancelled) { setRestoreError(true); setRestoring(false); } });
     return () => { cancelled = true; };
-  }, [restoring, restoreAttempt]);
-
-  useEffect(() => {
-    if (!token || role !== 'admin') return;
-    const controller = new AbortController();
-    setChannelError('');
-    void fetch('/api/channels', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('No se pudieron cargar los canales.');
-        return response.json() as Promise<{ channels: Channel[] }>;
-      })
-      .then((data) => setChannels(data.channels))
-      .catch((err: unknown) => { if (!controller.signal.aborted) setChannelError(err instanceof Error ? err.message : 'No se pudieron cargar los canales.'); });
-    return () => controller.abort();
-  }, [token, role, revision]);
+  }, [restoring, restoreAttempt, invitation]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
@@ -166,7 +223,7 @@ export function App() {
     setError('');
     try {
       const response = await fetch('/api/auth/login', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password, code }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }),
       });
       if (!response.ok) throw new Error(response.status === 429 ? 'Demasiados intentos. Intentalo más tarde.' : 'No se pudo iniciar sesión. Revisá tus datos.');
       const data = await response.json() as { token: string; user: { displayName: string; role: string } };
@@ -180,7 +237,7 @@ export function App() {
       setName(data.user.displayName);
       setRole(data.user.role);
       setPassword('');
-      setCode('');
+      setNotice('');
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo conectar.'); }
     finally { setBusy(false); }
   }
@@ -193,32 +250,34 @@ export function App() {
       setToken(null);
       setName('');
       setRole('');
-      setChannels(null);
     } catch { setError('No se pudo cerrar la sesión. Intentá nuevamente.'); }
   }
 
-  if (token) return <div className="app-shell">
-    <aside className="sidebar"><a className="brand" href="#inbox-title"><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5h14v10H11l-4.5 3v-3H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span><span><strong>CRM WhatsApp</strong><small>Espacio de trabajo</small></span></a>
-      <nav className="side-nav" aria-label="Navegación principal"><span className="nav-label">ESPACIO DE TRABAJO</span><a className="nav-active" href="#inbox-title"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5h16v11H9l-5 3V5Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>Bandeja</a>{role === 'admin' && <a href="#channel-settings" onClick={() => setChannelsOpen(true)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4m0-4a6 6 0 0 1-6-6V8Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>Canales</a>}</nav>
-      <div className="sidebar-footer"><div className="user-avatar" aria-hidden="true">{name.trim().charAt(0).toUpperCase() || 'U'}</div><div className="user-info"><strong>{name}</strong><small>{role === 'admin' ? 'Administrador' : 'Operador'}</small></div><button className="logout-button" type="button" onClick={logout}>Cerrar sesión</button></div>
-    </aside>
-    <main className="workspace"><header className="workspace-top"><div><span className="top-context">CRM WhatsApp</span><span className="top-separator">/</span><span>Bandeja</span></div><div className="top-user">Sesión iniciada: <strong>{name}</strong></div></header>
-      <div className="workspace-content"><Inbox token={token} />
-        {role === 'admin' && <details id="channel-settings" className="channel-settings" open={channelsOpen} onToggle={(event) => setChannelsOpen(event.currentTarget.open)}><summary>Administrar canales <span>Conexiones y números de WhatsApp</span></summary><div className="channel-settings-content">{channelError ? <p role="alert">{channelError}</p> : channels ? <><ChannelList channels={channels} /><ChannelManager token={token} channels={channels} refresh={refreshChannels} /></> : <p role="status">Cargando canales…</p>}</div></details>}
-        {error && <p role="alert" className="global-error">{error}</p>}
-      </div>
-    </main>
-  </div>;
+  if (invitation !== null) return <AcceptInvitation key={invitation} token={invitation} onCancel={() => setInvitation(null)} onComplete={() => {
+    try {
+      const storage = sessionStorageOrNull();
+      const previous = token ?? storage?.getItem(sessionKey);
+      storage?.removeItem(sessionKey);
+      if (previous) void fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${previous}` } }).catch(() => {});
+    } catch { /* La cuenta ya está activada. */ }
+    setToken(null);
+    setRole('');
+    setName('');
+    setRestoring(false);
+    setInvitation(null);
+    setNotice('Cuenta activada. Ingresá con tu correo y contraseña.');
+  }} />;
+  if (token) return <Workspace token={token} name={name} role={role} onLogout={() => void logout()} error={error} />;
 
   return <main className="login-page"><div className="login-card"><div className="login-brand"><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5h14v10H11l-4.5 3v-3H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span><span>CRM WhatsApp</span></div>
     {restoring ? <p role="status">Recuperando sesión…</p> : restoreError ? <><p role="alert">No se pudo comprobar la sesión. Revisá la conexión.</p><button type="button" className="button-primary" onClick={() => { setRestoreError(false); setRestoring(true); setRestoreAttempt((value) => value + 1); }}>Reintentar</button></> : <><h1>Bienvenido de nuevo</h1><p className="login-intro">Ingresá para acceder a tu espacio de trabajo.</p>
         <form className="login-form" onSubmit={login}>
           <label>Correo electrónico <input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
           <label>Contraseña <input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-          <label>Código de autenticación (administradores) <input type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" value={code} onChange={(event) => setCode(event.target.value)} /></label>
           <button type="submit" className="button-primary" disabled={busy}>{busy ? 'Ingresando…' : 'Ingresar'}</button>
         </form>
       </>}
+      {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="global-error">{error}</p>}
       </div><p className="login-footer">Tu espacio para atender conversaciones</p></main>;
 }
