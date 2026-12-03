@@ -4,6 +4,7 @@ import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
 import { Platform } from './Platform.js';
 import { AcceptInvitation } from './AcceptInvitation.js';
+import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
   try { return typeof window === 'undefined' ? null : window.sessionStorage; } catch { return null; }
@@ -18,14 +19,14 @@ function readInvitation(): string | null {
 }
 
 type Channel = { id: string; phone_number: string | null; display_name: string; connection_status: string; connection_type?: string; proxy_label?: string | null; proxy_exit_ip?: string | null; proxy_checked_at?: string | null; reconnects?: number; last_error?: string | null; next_retry_at?: number | null };
+const channelStates: Record<string, string> = { awaiting_qr: 'Pendiente', starting: 'Conectando', qr: 'Esperando QR', connected: 'Conectado', disconnected: 'Desconectado', revoked: 'Revocado', duplicate: 'Número duplicado', duplicate_cleanup_failed: 'Revisión necesaria' };
 
 export function ChannelList({ channels }: { channels: Channel[] }) {
-  const states: Record<string, string> = { awaiting_qr: 'Pendiente', starting: 'Conectando', qr: 'Esperando QR', connected: 'Conectado', disconnected: 'Desconectado', revoked: 'Revocado', duplicate: 'Número duplicado', duplicate_cleanup_failed: 'Revisión necesaria' };
   return <section className="channel-section" aria-labelledby="channels-title">
     <h2 id="channels-title">Canales de WhatsApp</h2>
     <p>Los ejemplos son ficticios; las conexiones de WhatsApp Web muestran el estado del servidor.</p>
     {channels.length === 0 ? <p>No hay canales registrados.</p> : <ul className="channel-list">{channels.map((channel) => (
-      <li key={channel.id}><span className="channel-dot" aria-hidden="true" /><span><strong>{channel.display_name}</strong><small>{channel.phone_number ?? 'Sin número vinculado'}{channel.connection_type === 'demo' && ' · Ejemplo ficticio'}</small></span><span className="channel-state">{states[channel.connection_status] ?? 'Estado desconocido'}</span></li>
+      <li key={channel.id}><span className="channel-dot" data-status={channel.connection_status} aria-hidden="true" /><span><strong>{channel.display_name}</strong><small>{channel.phone_number ?? 'Sin número vinculado'}{channel.connection_type === 'demo' && ' · Ejemplo ficticio'}</small></span><span className="channel-state">{channelStates[channel.connection_status] ?? 'Estado desconocido'}</span></li>
     ))}</ul>}
   </section>;
 }
@@ -99,7 +100,7 @@ function ChannelManager({ token, channels, refresh }: { token: string; channels:
     <p>Integración no oficial. Probá primero con un número de prueba.</p>
     <form className="channel-form" onSubmit={create}><label>Nombre del canal <input placeholder="Ej. Atención principal" required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></label><button className="button-primary">Agregar canal</button></form>
     <ul className="manage-list">{channels.filter((channel) => channel.connection_type === 'whatsapp_web').map((channel) => <li key={channel.id}>
-      <div className="manage-channel"><div><strong>{channel.display_name}</strong><small>{channel.phone_number ?? 'Sin número vinculado'} · {active === channel.id ? connection?.status ?? 'starting' : channel.connection_status}</small></div>
+      <div className="manage-channel"><div><strong>{channel.display_name}</strong><small>{channel.phone_number ?? 'Sin número vinculado'} · {channelStates[active === channel.id ? connection?.status ?? 'starting' : channel.connection_status] ?? 'Estado desconocido'}</small></div>
       <div className="manage-actions"><button type="button" onClick={() => void connect(channel.id)}>Conectar / ver QR</button>{' '}
       <button type="button" onClick={() => void disconnect(channel.id)}>Desvincular</button></div></div>
       <div className="channel-proxy">
@@ -121,8 +122,8 @@ function ChannelManager({ token, channels, refresh }: { token: string; channels:
   </section>;
 }
 
-function OperatorWorkspace({ token, channelsOpen, setChannelsOpen }: {
-  token: string; channelsOpen: boolean; setChannelsOpen: (open: boolean) => void;
+function OperatorWorkspace({ token, view }: {
+  token: string; view: 'inbox' | 'channels';
 }) {
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [channelError, setChannelError] = useState('');
@@ -142,38 +143,42 @@ function OperatorWorkspace({ token, channelsOpen, setChannelsOpen }: {
     return () => controller.abort();
   }, [token, revision]);
 
-  return <><Inbox token={token} />
-    <details id="channel-settings" className="channel-settings" open={channelsOpen} onToggle={event => setChannelsOpen(event.currentTarget.open)}>
-      <summary>Administrar canales <span>Conexiones y números de WhatsApp</span></summary>
+  return <>
+    <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>
+    <section className="channel-settings" aria-labelledby="channel-settings-title" hidden={view !== 'channels'}>
+      <h1 id="channel-settings-title">Administrar canales</h1>
       <div className="channel-settings-content">
         {channelError ? <p role="alert">{channelError}</p> : channels
           ? <><ChannelList channels={channels} /><ChannelManager token={token} channels={channels} refresh={refreshChannels} /></>
           : <p role="status">Cargando canales…</p>}
       </div>
-    </details>
+    </section>
   </>;
 }
 
 export function Workspace({ token, name, role, error, onLogout }: {
   token: string; name: string; role: string; error?: string; onLogout: () => void;
 }) {
-  const [channelsOpen, setChannelsOpen] = useState(false);
+  const [view, setView] = useState<'inbox' | 'channels'>('inbox');
   const isMaster = role === 'platform_admin';
-  const page = isMaster ? 'Empresas' : 'Bandeja';
-  const anchor = isMaster ? '#platform-title' : '#inbox-title';
   return <div className="app-shell">
-    <aside className="sidebar"><a className="brand" href={anchor}><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5h14v10H11l-4.5 3v-3H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span><span><strong>CRM WhatsApp</strong><small>Espacio de trabajo</small></span></a>
-      <nav className="side-nav" aria-label="Navegación principal"><span className="nav-label">ESPACIO DE TRABAJO</span>
-        <a className="nav-active" href={anchor}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d={isMaster ? 'M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1' : 'M4 5h16v11H9l-5 3V5Z'} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/>{!isMaster && <path d="M8 9h8m-8 3h5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/>}</svg>{page}</a>
-        {!isMaster && <a href="#channel-settings" onClick={() => setChannelsOpen(true)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4m0-4a6 6 0 0 1-6-6V8Z" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg>Canales</a>}
+    <aside className="sidebar">
+      <nav className="side-nav" aria-label="Navegación principal">
+        {isMaster ? <a href="#platform-title" aria-current="page"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1"/></svg>Empresas</a> : <>
+          <button type="button" aria-current={view === 'inbox' ? 'page' : undefined} onClick={() => setView('inbox')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 13 7 5h10l4 8v6H3z"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>Bandeja</button>
+          <button type="button" aria-current={view === 'channels' ? 'page' : undefined} onClick={() => setView('channels')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4"/></svg>Canales</button>
+        </>}
       </nav>
-      <div className="sidebar-footer"><div className="user-avatar" aria-hidden="true">{name.trim().charAt(0).toUpperCase() || 'U'}</div><div className="user-info"><strong>{name}</strong><small>{isMaster ? 'Máster' : 'Operador'}</small></div><button className="logout-button" type="button" onClick={onLogout}>Cerrar sesión</button></div>
     </aside>
-    <main className="workspace"><header className="workspace-top"><div><span className="top-context">CRM WhatsApp</span><span className="top-separator">/</span><span>{page}</span></div><div className="top-user">Sesión iniciada: <strong>{name}</strong></div></header>
-      <div className="workspace-content">
-        {isMaster ? <Platform token={token} /> : <OperatorWorkspace token={token} channelsOpen={channelsOpen} setChannelsOpen={setChannelsOpen} />}
-        {error && <p role="alert" className="global-error">{error}</p>}
-      </div>
+    <main className="workspace">
+      <header className="workspace-top">
+        <strong className="top-context">CRM WhatsApp</strong>
+        <details className="profile-menu"><summary aria-label={`Menú de ${name}`}><span className="user-avatar" aria-hidden="true">{initials(name)}</span><strong>{name}</strong><span aria-hidden="true">⌄</span></summary>
+          <div className="profile-popover"><p>{isMaster ? 'Máster' : 'Operador'}</p><button type="button" onClick={onLogout}>Cerrar sesión</button></div>
+        </details>
+      </header>
+      {error && <p role="alert" className="global-error workspace-error">{error}</p>}
+      {isMaster ? <div className="platform-workspace"><Platform token={token} /></div> : <OperatorWorkspace token={token} view={view} />}
     </main>
   </div>;
 }
