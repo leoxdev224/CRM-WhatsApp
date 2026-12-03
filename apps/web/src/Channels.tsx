@@ -43,7 +43,11 @@ function AdvancedSettings({ channel, token, refresh }: { channel: Channel; token
       const data = response.status === 204 ? {} : await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error || 'No se pudo guardar el cambio.');
       if (path === 'proxy') setProxy('');
-      setMessage({ text: path === 'disconnect' ? 'WhatsApp desvinculado.' : value ? 'Proxy guardado.' : 'Proxy quitado.' });
+      const localOnly = path === 'disconnect' && response.headers.get('X-WhatsApp-Unlink') !== 'remote-requested';
+      const text = path === 'disconnect'
+        ? localOnly ? 'Desvinculado del CRM. Si todavía aparece en WhatsApp, quitá la sesión desde Dispositivos vinculados en tu teléfono.' : 'WhatsApp desvinculado.'
+        : value ? 'Proxy guardado.' : 'Proxy quitado.';
+      setMessage({ text });
       refresh();
     } catch (error) {
       setMessage({ text: error instanceof Error ? error.message : 'No se pudo guardar el cambio.', error: true });
@@ -65,7 +69,7 @@ function AdvancedSettings({ channel, token, refresh }: { channel: Channel; token
         <button type="submit" className="channel-secondary" disabled={busy || !proxy.trim()}>Probar y guardar</button>
         {channel.proxy_label && <button type="button" className="channel-secondary" disabled={busy} onClick={() => { if (window.confirm('¿Quitar el proxy? Esta línea volverá a usar la IP del servidor.')) void change('proxy', null); }}>Quitar proxy</button>}
       </form>
-      {channel.connection_status !== 'revoked' && <button type="button" className="channel-danger" disabled={busy} onClick={() => { if (window.confirm(`¿Desvincular ${channel.display_name} de este CRM?`)) void change('disconnect', null); }}>Desvincular WhatsApp</button>}
+      {channel.connection_status !== 'revoked' && <button type="button" className="channel-danger" disabled={busy} onClick={() => { if (window.confirm(`¿Desvincular ${channel.display_name} de este CRM? Los chats guardados se conservan.`)) void change('disconnect', null); }}>Desvincular WhatsApp</button>}
       {message && <p className={message.error ? 'channel-error' : ''} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
     </div>
   </details>;

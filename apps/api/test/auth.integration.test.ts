@@ -24,6 +24,7 @@ test('sesiones y permisos aíslan organizaciones y roles', async (t) => {
   process.env.WHATSAPP_SESSION_KEY = 'cc'.repeat(32);
   t.after(async () => {
     await pool.query('DELETE FROM security_audit WHERE organization_id = ANY($1::uuid[]) OR actor_id=$2', [[org, otherOrg], master]);
+    await pool.query('DELETE FROM conversations WHERE organization_id=$1', [org]);
     await pool.query('DELETE FROM channel_accounts WHERE organization_id = $1', [org]);
     await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[operator, admin, master]]);
     await pool.query('DELETE FROM organizations WHERE id = ANY($1::uuid[])', [[org, otherOrg]]);
@@ -80,12 +81,22 @@ test('sesiones y permisos aíslan organizaciones y roles', async (t) => {
   assert.equal(status.headers['cache-control'], 'no-store');
   const store = await createAuthStore(pool, channel);
   await store.state.keys.set({ 'lid-mapping': { example: 'contenido-privado' } });
-  assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${channel}/disconnect`, headers: adminHeaders })).statusCode, 409);
   const ciphertext = await pool.query<{ encrypted_value: string }>('SELECT encrypted_value FROM whatsapp_auth_state WHERE channel_account_id = $1', [channel]);
   assert.equal(ciphertext.rows.length, 1);
   assert.ok(!ciphertext.rows[0]!.encrypted_value.includes('contenido-privado'));
   const restored = await createAuthStore(pool, channel);
   assert.deepEqual(await restored.state.keys.get('lid-mapping', ['example']), { example: 'contenido-privado' });
+  await pool.query(`UPDATE channel_accounts SET connection_status='disconnected', phone_number='+5491100099998',
+    provider_account_id='5491100099998@s.whatsapp.net', connected_at=now() WHERE id=$1`, [channel]);
+  const historicalChat = await pool.query("INSERT INTO conversations (organization_id, channel_account_id, external_id, kind) VALUES ($1,$2,'prueba@g.us','group') RETURNING id", [org, channel]);
+  const unlink = await app.inject({ method: 'POST', url: `/api/channels/${channel}/disconnect`, headers: adminHeaders });
+  assert.equal(unlink.statusCode, 204);
+  assert.equal(unlink.headers['x-whatsapp-unlink'], 'local-only');
+  const unlinked = await pool.query('SELECT connection_status,phone_number,provider_account_id,connected_at FROM channel_accounts WHERE id=$1', [channel]);
+  assert.deepEqual(unlinked.rows[0], { connection_status: 'revoked', phone_number: null, provider_account_id: null, connected_at: null });
+  assert.equal((await pool.query('SELECT 1 FROM whatsapp_auth_state WHERE channel_account_id=$1', [channel])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM conversations WHERE id=$1', [historicalChat.rows[0].id])).rowCount, 1);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${channel}/disconnect`, headers: adminHeaders })).statusCode, 204);
   const firstChannel = randomUUID();
   await pool.query("INSERT INTO channel_accounts (id, organization_id, display_name, phone_number, provider_account_id, connection_type, connection_status) VALUES ($1,$2,'Existente','+5491100099999','5491100099999@s.whatsapp.net','whatsapp_web','connected')", [firstChannel, org]);
   let unlinkCalls = 0;

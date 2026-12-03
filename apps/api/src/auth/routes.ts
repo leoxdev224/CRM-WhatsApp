@@ -326,7 +326,10 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     return reply.code(200).send({ proxy: { label: maskProxy(config), exitIp } });
   });
   app.post('/api/channels/:id/disconnect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
-    try { await whatsapp.disconnect((request.params as { id: string }).id); return reply.code(204).send(); }
+    try {
+      const result = await whatsapp.disconnect((request.params as { id: string }).id);
+      return reply.header('X-WhatsApp-Unlink', result).code(204).send();
+    }
     catch { return reply.code(409).send({ error: 'No se pudo desvincular. Comprobá el estado e intentá nuevamente.' }); }
   });
 }
