@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
+import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
 import { AcceptInvitation } from './AcceptInvitation.js';
 import { initials } from './chat-display.js';
@@ -18,141 +19,10 @@ function readInvitation(): string | null {
   return typeof window === 'undefined' ? null : new URLSearchParams(window.location.hash.slice(1)).get('invite');
 }
 
-type Channel = { id: string; phone_number: string | null; display_name: string; connection_status: string; connection_type?: string; proxy_label?: string | null; proxy_exit_ip?: string | null; proxy_checked_at?: string | null; reconnects?: number; last_error?: string | null; next_retry_at?: number | null };
-const channelStates: Record<string, string> = { awaiting_qr: 'Pendiente', starting: 'Conectando', qr: 'Esperando QR', connected: 'Conectado', disconnected: 'Desconectado', revoked: 'Revocado', duplicate: 'Número duplicado', duplicate_cleanup_failed: 'Revisión necesaria' };
-
-export function ChannelList({ channels }: { channels: Channel[] }) {
-  return <section className="channel-section" aria-labelledby="channels-title">
-    <h2 id="channels-title">Canales de WhatsApp</h2>
-    <p>Los ejemplos son ficticios; las conexiones de WhatsApp Web muestran el estado del servidor.</p>
-    {channels.length === 0 ? <p>No hay canales registrados.</p> : <ul className="channel-list">{channels.map((channel) => (
-      <li key={channel.id}><span className="channel-dot" data-status={channel.connection_status} aria-hidden="true" /><span><strong>{channel.display_name}</strong><small>{channel.phone_number ?? 'Sin número vinculado'}{channel.connection_type === 'demo' && ' · Ejemplo ficticio'}</small></span><span className="channel-state">{channelStates[channel.connection_status] ?? 'Estado desconocido'}</span></li>
-    ))}</ul>}
-  </section>;
-}
-
-function ChannelManager({ token, channels, refresh }: { token: string; channels: Channel[]; refresh: () => Promise<void> }) {
-  const [name, setName] = useState('');
-  const [active, setActive] = useState<string | null>(null);
-  const [connection, setConnection] = useState<{ status: string; qr: string | null } | null>(null);
-  const [message, setMessage] = useState('');
-  const [proxyDraft, setProxyDraft] = useState<Record<string, string>>({});
-  const [proxyBusy, setProxyBusy] = useState<string | null>(null);
-  const headers = { Authorization: `Bearer ${token}` };
-
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    async function poll() {
-      try {
-        const response = await fetch(`/api/channels/${active}/connection`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
-        if (!response.ok) throw new Error('No se pudo consultar el estado del canal.');
-        const data = await response.json() as { status: string; qr: string | null };
-        setConnection(data);
-        if (['connected', 'disconnected', 'duplicate', 'duplicate_cleanup_failed'].includes(data.status)) await refresh();
-      } catch { if (!controller.signal.aborted) setMessage('No se pudo consultar el canal.'); }
-    }
-    void poll();
-    const timer = window.setInterval(() => { void poll(); }, 3000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [active, token, refresh]);
-
-  async function create(event: FormEvent) {
-    event.preventDefault(); setMessage('');
-    try {
-      const response = await fetch('/api/channels', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: name }) });
-      if (!response.ok) throw new Error();
-      const data = await response.json() as { id: string };
-      setName(''); await refresh(); await connect(data.id);
-    } catch { setMessage('No se pudo crear el canal.'); }
-  }
-  async function connect(id: string) {
-    setMessage(''); setConnection(null);
-    try {
-      const response = await fetch(`/api/channels/${id}/connect`, { method: 'POST', headers });
-      if (!response.ok) throw new Error();
-      setActive(id);
-    } catch { setMessage('No se pudo iniciar la conexión. Revisá la configuración del servidor.'); }
-  }
-  async function disconnect(id: string) {
-    if (!window.confirm('¿Desvincular esta cuenta de WhatsApp?')) return;
-    setMessage('');
-    try {
-      const response = await fetch(`/api/channels/${id}/disconnect`, { method: 'POST', headers });
-      if (!response.ok) throw new Error();
-      setActive(null); setConnection(null); await refresh();
-    } catch { setMessage('No se pudo desvincular el canal.'); }
-  }
-  async function saveProxy(id: string, proxyUrl: string | null) {
-    if (proxyUrl === null && !window.confirm('¿Quitar el proxy? El canal volverá a salir por la IP del servidor.')) return;
-    setMessage(''); setProxyBusy(id);
-    try {
-      const response = await fetch(`/api/channels/${id}/proxy`, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ proxyUrl }) });
-      const data = await response.json().catch(() => ({})) as { error?: string; proxy?: { exitIp: string } | null };
-      if (!response.ok) throw new Error(data.error ?? 'No se pudo guardar el proxy.');
-      setProxyDraft((draft) => ({ ...draft, [id]: '' }));
-      setMessage(data.proxy ? `Proxy guardado. IP de salida: ${data.proxy.exitIp}` : 'Proxy quitado.');
-      await refresh();
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'No se pudo guardar el proxy.'); }
-    finally { setProxyBusy(null); }
-  }
-  return <section className="channel-section channel-connect" aria-labelledby="manage-title"><h2 id="manage-title">Vincular WhatsApp Web</h2>
-    <p>Integración no oficial. Probá primero con un número de prueba.</p>
-    <form className="channel-form" onSubmit={create}><label>Nombre del canal <input placeholder="Ej. Atención principal" required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></label><button className="button-primary">Agregar canal</button></form>
-    <ul className="manage-list">{channels.filter((channel) => channel.connection_type === 'whatsapp_web').map((channel) => <li key={channel.id}>
-      <div className="manage-channel"><div><strong>{channel.display_name}</strong><small>{channel.phone_number ?? 'Sin número vinculado'} · {channelStates[active === channel.id ? connection?.status ?? 'starting' : channel.connection_status] ?? 'Estado desconocido'}</small></div>
-      <div className="manage-actions"><button type="button" onClick={() => void connect(channel.id)}>Conectar / ver QR</button>{' '}
-      <button type="button" onClick={() => void disconnect(channel.id)}>Desvincular</button></div></div>
-      <div className="channel-proxy">
-        <small>{channel.proxy_label ? <>Proxy: {channel.proxy_label} · IP de salida: {channel.proxy_exit_ip ?? 'sin verificar'}</> : 'Sin proxy: sale por la IP del servidor'}
-          {!!channel.reconnects && <> · Reconexiones: {channel.reconnects}</>}
-          {channel.last_error === 'proxy_unavailable' && <> · <strong>Proxy sin respuesta</strong></>}
-          {channel.next_retry_at && <> · Reintento {new Date(channel.next_retry_at).toLocaleTimeString()}</>}</small>
-        <form className="channel-form" onSubmit={(event) => { event.preventDefault(); void saveProxy(channel.id, proxyDraft[channel.id] ?? ''); }}>
-          <label>Proxy del canal <input type="password" autoComplete="off" placeholder="socks5://usuario:clave@host:puerto" maxLength={500} value={proxyDraft[channel.id] ?? ''} onChange={(event) => setProxyDraft((draft) => ({ ...draft, [channel.id]: event.target.value }))} /></label>
-          <button disabled={proxyBusy === channel.id || !(proxyDraft[channel.id] ?? '').trim()}>{proxyBusy === channel.id ? 'Probando…' : 'Probar y guardar'}</button>
-          {channel.proxy_label && <button type="button" disabled={proxyBusy === channel.id} onClick={() => void saveProxy(channel.id, null)}>Quitar proxy</button>}
-        </form>
-      </div>
-      {active === channel.id && connection?.qr && <div><p>En WhatsApp: Dispositivos vinculados → Vincular dispositivo.</p><img src={connection.qr} alt="Código QR para vincular WhatsApp" /></div>}
-      {active === channel.id && connection?.status === 'duplicate' && <p role="alert">Este número ya está registrado en otro canal de esta organización. Se solicitó desvincular la sesión duplicada; comprobá Dispositivos vinculados en el teléfono.</p>}
-      {active === channel.id && connection?.status === 'duplicate_cleanup_failed' && <p role="alert">Este número ya está registrado en otro canal. No se pudo completar la limpieza: revisá y desvinculá el dispositivo duplicado desde WhatsApp antes de volver a intentar.</p>}
-    </li>)}</ul>
-    {message && <p role="alert">{message}</p>}
-  </section>;
-}
-
-function OperatorWorkspace({ token, view }: {
-  token: string; view: 'inbox' | 'channels';
-}) {
-  const [channels, setChannels] = useState<Channel[] | null>(null);
-  const [channelError, setChannelError] = useState('');
-  const [revision, setRevision] = useState(0);
-  const refreshChannels = useCallback(async () => { setRevision((value) => value + 1); }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setChannelError('');
-    void fetch('/api/channels', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('No se pudieron cargar los canales.');
-        return response.json() as Promise<{ channels: Channel[] }>;
-      })
-      .then(data => { if (!controller.signal.aborted) setChannels(data.channels); })
-      .catch((err: unknown) => { if (!controller.signal.aborted) setChannelError(err instanceof Error ? err.message : 'No se pudieron cargar los canales.'); });
-    return () => controller.abort();
-  }, [token, revision]);
-
+function OperatorWorkspace({ token, view }: { token: string; view: 'inbox' | 'channels' }) {
   return <>
     <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>
-    <section className="channel-settings" aria-labelledby="channel-settings-title" hidden={view !== 'channels'}>
-      <h1 id="channel-settings-title">Administrar canales</h1>
-      <div className="channel-settings-content">
-        {channelError ? <p role="alert">{channelError}</p> : channels
-          ? <><ChannelList channels={channels} /><ChannelManager token={token} channels={channels} refresh={refreshChannels} /></>
-          : <p role="status">Cargando canales…</p>}
-      </div>
-    </section>
+    {view === 'channels' && <Channels token={token} />}
   </>;
 }
 
