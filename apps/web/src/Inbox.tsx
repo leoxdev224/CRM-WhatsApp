@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Chat } from './Chat.js';
+import { contactTitle, inboxTime, initials } from './chat-display.js';
 
 type Conversation = {
   id: string; kind: string; contact_name: string; contact_phone: string | null;
@@ -10,16 +11,23 @@ type Option = { id: string; display_name: string; phone_number?: string | null }
 const statuses: Record<string, string> = { open: 'Abierta', pending: 'En espera', resolved: 'Resuelta', spam: 'Spam' };
 const messageTypes: Record<string, string> = { image: 'Foto', video: 'Video', document: 'Documento', audio: 'Audio', sticker: 'Sticker', location: 'Ubicación', contact: 'Contacto', system: 'Mensaje del sistema' };
 
-export function ConversationList({ conversations, onSelect }: { conversations: Conversation[]; onSelect?: (id: string) => void }) {
+export function ConversationList({ conversations, onSelect, selected }: { conversations: Conversation[]; onSelect?: (id: string) => void; selected?: string | null }) {
   if (!conversations.length) return <p className="inbox-empty">No hay conversaciones para mostrar con estos filtros.</p>;
-  return <ul className="conversation-list">{conversations.map((item) => <li key={item.id}><button type="button" className="conversation-row" onClick={() => onSelect?.(item.id)} aria-label={`Abrir conversación con ${item.contact_name}`}>
-    <div className={`conversation-avatar ${item.kind === 'group' ? 'group-avatar' : ''}`} aria-hidden="true">{item.kind === 'group' ? <svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" strokeWidth="1.7"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M16 5.5a3 3 0 0 1 0 5.8M16.5 13a5 5 0 0 1 4 5v1" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg> : item.contact_name.trim().charAt(0).toUpperCase() || '?'}</div>
-    <div className="conversation-content"><div className="conversation-primary"><strong>{item.kind === 'group' ? `Grupo · ${item.contact_name.replace(/@g\.us$/, '')}` : item.contact_name}</strong>
-      <span className="conversation-time">{item.last_message_at ? new Date(item.last_message_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }) : 'Sin mensajes'}</span></div>
-    <p className="conversation-preview">{item.last_message_direction === 'outgoing' ? 'Vos: ' : ''}{item.last_message || (item.last_message_type ? messageTypes[item.last_message_type] ?? 'Mensaje' : 'Sin mensajes')}</p>
-    <div className="conversation-meta"><span>{item.channel_name}{item.channel_phone ? ` · ${item.channel_phone}` : ''}</span><span>{item.operator_name ?? 'Sin asignar'}</span><span className="conversation-status" data-status={item.status}>{statuses[item.status] ?? item.status}</span></div>
-    {item.contact_phone && <span className="contact-phone">{item.contact_phone}</span>}</div>
-  </button></li>)}</ul>;
+  return <ul className="conversation-list">{conversations.map((item) => {
+    const title = contactTitle(item.contact_name, item.kind, item.contact_phone);
+    const state = statuses[item.status] ?? item.status;
+    return <li key={item.id}>
+      <button type="button" className="conversation-row" aria-pressed={item.id === selected} onClick={() => onSelect?.(item.id)}
+        aria-label={`Abrir conversación con ${title}`} title={[item.contact_phone, item.channel_name, item.channel_phone, item.operator_name ?? 'Sin asignar', state].filter(Boolean).join(' · ')}>
+        <span className="conversation-avatar" aria-hidden="true">{item.kind === 'group' ? <svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" strokeWidth="1.7"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M16 5.5a3 3 0 0 1 0 5.8M16.5 13a5 5 0 0 1 4 5v1" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg> : initials(title)}</span>
+        <span className="conversation-content">
+          <span className="conversation-primary"><strong>{title}</strong>{item.last_message_at && <time className="conversation-time" dateTime={item.last_message_at}>{inboxTime(item.last_message_at)}</time>}</span>
+          <span className="conversation-preview">{item.last_message_direction === 'outgoing' ? 'Vos: ' : ''}{item.last_message || (item.last_message_type ? messageTypes[item.last_message_type] ?? 'Mensaje' : 'Sin mensajes')}</span>
+          <span className="conversation-meta"><span>{item.channel_name}</span><span className="conversation-status" data-status={item.status}>{state}</span></span>
+        </span>
+      </button>
+    </li>;
+  })}</ul>;
 }
 
 export function Inbox({ token }: { token: string }) {
@@ -36,6 +44,7 @@ export function Inbox({ token }: { token: string }) {
   const [optionsError, setOptionsError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  const [operatorFilterOpen, setOperatorFilterOpen] = useState(false);
   useEffect(() => { const timer = window.setTimeout(() => { setDebounced(search); setPage(0); }, 300); return () => window.clearTimeout(timer); }, [search]);
   useEffect(() => {
     const controller = new AbortController();
@@ -64,19 +73,23 @@ export function Inbox({ token }: { token: string }) {
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [token, debounced, channel, status, operator, page, retry]);
 
-  return <section className="inbox" aria-labelledby="inbox-title">
-    <div className="inbox-header"><div><h1 id="inbox-title">Bandeja unificada</h1><p>Conversaciones de tus líneas de WhatsApp, en un solo lugar.</p></div><span className="inbox-live"><span aria-hidden="true" />Actualización automática</span></div>
-    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)} /> : <>
-    <div className="inbox-filters">
-      <label className="inbox-search">Buscar contacto<input type="search" placeholder="Nombre o número" maxLength={100} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-      <label>Cuenta<select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); }}><option value="">Todas las cuentas</option>{options?.channels.map((item) => <option key={item.id} value={item.id}>{item.display_name}{item.phone_number ? ` · ${item.phone_number}` : ''}</option>)}</select></label>
-      <label>Estado<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}><option value="">Todos</option>{Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
-      <label>Operador<select value={operator} onChange={(event) => { setOperator(event.target.value); setPage(0); }}><option value="">Todos</option><option value="unassigned">Sin asignar</option>{options?.operators.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
-    </div>
-    {optionsError && <p role="alert" className="inbox-error">No se pudieron cargar los filtros. <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
-    {error && <p role="alert" className="inbox-error">{error} <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
-    {items ? <ConversationList conversations={items} onSelect={setSelected} /> : !error && <p role="status" className="inbox-empty">Cargando conversaciones…</p>}
-    <nav className="inbox-pagination" aria-label="Páginas de conversaciones"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page + 1}</span><button type="button" disabled={!items || !hasMore} onClick={() => setPage((value) => value + 1)}>Siguiente</button></nav>
-    </>}
+  return <section className={`inbox${selected ? ' inbox-has-selection' : ''}`} aria-label="Bandeja de conversaciones">
+    <section className="inbox-queue" aria-labelledby="inbox-title">
+      <header className="inbox-header"><h1 id="inbox-title">Bandeja</h1></header>
+      <div className="inbox-filters">
+        <label className="inbox-search"><span className="sr-only">Buscar contacto</span><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" placeholder="Buscar nombre o número" maxLength={100} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <label><span className="sr-only">Línea</span><select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); }}><option value="">Todas las líneas</option>{options?.channels.map((item) => <option key={item.id} value={item.id}>{item.display_name}{item.phone_number ? ` · ${item.phone_number}` : ''}</option>)}</select></label>
+        <label><span className="sr-only">Estado</span><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}><option value="">Estado</option>{Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+        <button type="button" className="filter-toggle" aria-label="Filtro de responsable" aria-controls="operator-filter" aria-expanded={operatorFilterOpen} data-active={Boolean(operator)} title="Filtro de responsable" onClick={() => setOperatorFilterOpen((open) => !open)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h8m4 0h6M3 17h4m4 0h10"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
+        <label id="operator-filter" className="inbox-operator" hidden={!operatorFilterOpen}>Responsable<select value={operator} onChange={(event) => { setOperator(event.target.value); setPage(0); }}><option value="">Todos</option><option value="unassigned">Sin asignar</option>{options?.operators.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
+      </div>
+      <div className="inbox-results">
+        {optionsError && <p role="alert" className="inbox-error">No se pudieron cargar los filtros. <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
+        {error && <p role="alert" className="inbox-error">{error} <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
+        {items ? <ConversationList conversations={items} onSelect={setSelected} selected={selected} /> : !error && <p role="status" className="inbox-empty">Cargando conversaciones…</p>}
+      </div>
+      {(page > 0 || hasMore) && <nav className="inbox-pagination" aria-label="Páginas de conversaciones"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page + 1}</span><button type="button" disabled={!items || !hasMore} onClick={() => setPage((value) => value + 1)}>Siguiente</button></nav>}
+    </section>
+    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)} /> : <div className="inbox-placeholder"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 5h16v11H9l-5 3V5Z"/><path d="M8 9h8m-8 3h5"/></svg></span><h2>Elegí una conversación</h2><p>Abrí un chat de la bandeja para leer y responder.</p></div>}
   </section>;
 }

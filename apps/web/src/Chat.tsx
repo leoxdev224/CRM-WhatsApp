@@ -1,6 +1,7 @@
 import { ConversationDetails } from './ConversationDetails.js';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { contactTitle, initials, messageDay, messageTime } from './chat-display.js';
 
 type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null };
 type ChatData = { current_user_id: string; conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; external_id: string; status: string; assigned_user_id: string | null; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
@@ -9,14 +10,18 @@ const delivery: Record<number, string> = { 1: 'Pendiente', 2: 'Recibido por What
 
 export function MessageList({ messages, group = false }: { messages: Message[]; group?: boolean }) {
   if (!messages.length) return <p className="chat-empty">No hay mensajes guardados en esta conversación.</p>;
-  return <ol className="chat-messages">{messages.map((message) => {
+  return <ol className="chat-messages">{messages.map((message, index) => {
     const state = message.delivery_status && message.delivery_status >= 2 ? delivery[message.delivery_status] : message.send_state === 'unknown' || message.send_state === 'sending' ? 'Sin confirmar' : message.send_state === 'submitted' ? 'Enviado, pendiente de confirmación' : message.delivery_status ? delivery[message.delivery_status] : '';
-    return <li key={message.id} className={`chat-message ${message.direction === 'outgoing' ? 'outgoing' : 'incoming'}`}>
-      <div className="chat-bubble">{group && message.direction === 'incoming' && message.sender_external_id && <span className="chat-sender">{message.sender_external_id}</span>}
-        <p>{message.body || types[message.message_type] || 'Mensaje'}</p>
-        <div className="chat-message-meta"><time dateTime={message.occurred_at}>{new Date(message.occurred_at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })}</time>{state && <span>{state}</span>}</div>
-      </div>
-    </li>;
+    const day = messageDay(message.occurred_at);
+    return <Fragment key={message.id}>
+      {(index === 0 || day !== messageDay(messages[index - 1]!.occurred_at)) && <li className="chat-day"><span>{day}</span></li>}
+      <li className={`chat-message ${message.direction === 'outgoing' ? 'outgoing' : 'incoming'}`}>
+        <div className="chat-bubble">{group && message.direction === 'incoming' && message.sender_external_id && <span className="chat-sender">{message.sender_external_id}</span>}
+          <p>{message.body || types[message.message_type] || 'Mensaje'}</p>
+          <div className="chat-message-meta"><time dateTime={message.occurred_at}>{messageTime(message.occurred_at)}</time>{state && <span>{state}</span>}</div>
+        </div>
+      </li>
+    </Fragment>;
   })}</ol>;
 }
 
@@ -31,6 +36,7 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
   const [sendError, setSendError] = useState('');
   const [uncertain, setUncertain] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
   const followNewest = useRef(true);
   const path = `/api/conversations/${id}/messages`;
@@ -87,15 +93,33 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
   const merged = new Map<string, Message>();
   for (const message of [...older, ...(data?.messages ?? [])]) merged.set(message.id, message);
   const messages = [...merged.values()].sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.id.localeCompare(b.id));
-  return <section className="chat-panel" aria-label="Conversación">
-    <header className="chat-header"><button type="button" className="chat-back" onClick={onBack}>← Volver a la bandeja</button>
-      {data && <div><h2>{data.conversation.kind === 'group' ? `Grupo · ${data.conversation.contact_name.replace(/@g\.us$/, '')}` : data.conversation.contact_name}</h2><p>Respondés desde <strong>{data.conversation.channel_name}</strong>{data.conversation.channel_phone ? ` · ${data.conversation.channel_phone}` : ''}</p></div>}
-    </header>
-    {error && <p className="chat-alert" role="alert">{error} <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
-    {!data && !error && <p className="chat-empty" role="status">Cargando conversación…</p>}
-    {data && <><ConversationDetails token={token} id={id} conversation={data.conversation} currentUserId={data.current_user_id} refresh={() => setRetry((value) => value + 1)} /><div className="chat-history" ref={historyRef} onScroll={(event) => { const el = event.currentTarget; followNewest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>{(hasOlder ?? data.hasMore) && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}<MessageList messages={messages} group={data.conversation.kind === 'group'} /></div>
-      {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
-      {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}><label htmlFor="chat-reply">Tu respuesta</label><div><textarea id="chat-reply" placeholder="Escribí un mensaje…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" disabled={busy || uncertain || !text.trim() || data.conversation.assigned_user_id !== data.current_user_id}>{busy ? 'Enviando…' : 'Enviar mensaje'}</button></div></form> : <p className="chat-empty">Este canal de ejemplo no permite enviar mensajes.</p>}
-    </>}
-  </section>;
+  const conversation = data?.conversation;
+  const title = conversation ? contactTitle(conversation.contact_name, conversation.kind, conversation.contact_phone) : '';
+  return <div className={`chat-workspace${detailsOpen ? ' chat-details-open' : ''}`}>
+    <section className="chat-panel" aria-label="Conversación">
+      <header className="chat-header">
+        <button type="button" className="chat-back" aria-label="Volver a la bandeja" onClick={onBack}>←</button>
+        {conversation && <>
+          <span className="conversation-avatar chat-avatar" aria-hidden="true">{initials(title)}</span>
+          <div className="chat-heading"><h2>{title}</h2><p>Respondés desde <strong>{conversation.channel_name}</strong></p></div>
+          <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls="chat-details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
+        </>}
+      </header>
+      {error && <p className="chat-alert" role="alert">{error} <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
+      {!data && !error && <p className="chat-empty" role="status">Cargando conversación…</p>}
+      {data && <>
+        <div className="chat-history" ref={historyRef} onScroll={(event) => { const el = event.currentTarget; followNewest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+          {(hasOlder ?? data.hasMore) && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}
+          <MessageList messages={messages} group={data.conversation.kind === 'group'} />
+        </div>
+        {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
+        {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}>
+          {data.conversation.assigned_user_id !== data.current_user_id && <p className="composer-hint">Asignate la conversación desde Detalles para responder.</p>}
+          <label className="sr-only" htmlFor="chat-reply">Tu respuesta</label>
+          <div><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" disabled={busy || uncertain || !text.trim() || data.conversation.assigned_user_id !== data.current_user_id}>{busy ? 'Enviando…' : 'Enviar'}</button></div>
+        </form> : <p className="chat-empty">Este canal de ejemplo no permite enviar mensajes.</p>}
+      </>}
+    </section>
+    {data && <ConversationDetails token={token} id={id} conversation={data.conversation} refresh={() => setRetry((value) => value + 1)} />}
+  </div>;
 }
