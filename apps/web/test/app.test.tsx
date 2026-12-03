@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { App, ChannelList, Workspace } from '../src/App.js';
+import { App, Workspace } from '../src/App.js';
+import { Channels, ChannelList } from '../src/Channels.js';
 import { InvitationForm } from '../src/AcceptInvitation.js';
 import { ConversationList } from '../src/Inbox.js';
 import { MessageList } from '../src/Chat.js';
@@ -18,10 +19,10 @@ test('la navegación presenta Empresas a la máster y Canales al operador', () =
   const props = { token: 'prueba', name: 'Usuario', onLogout() {} };
   const master = renderToStaticMarkup(<Workspace {...props} role="platform_admin" />);
   assert.match(master, /<h1[^>]*>Empresas<\/h1>/);
-  assert.doesNotMatch(master, /Administrar canales/);
+  assert.doesNotMatch(master, />Canales<\/button>/);
   const operator = renderToStaticMarkup(<Workspace {...props} role="operator" />);
   assert.match(operator, /Bandeja/);
-  assert.match(operator, /Administrar canales/);
+  assert.match(operator, />Canales<\/button>/);
   assert.doesNotMatch(operator, /Crear empresa/);
 });
 
@@ -52,11 +53,15 @@ test('la bandeja muestra datos de una conversación y su último mensaje', () =>
   assert.match(renderToStaticMarkup(<ConversationList conversations={[]} />), /No hay conversaciones/);
 });
 
-test('canales muestran identidad, estado registrado y origen del estado', () => {
-  const html = renderToStaticMarkup(<ChannelList channels={[{ id: '1', phone_number: '+5491100000001', display_name: 'Ventas', connection_status: 'connected' }]} />);
-  assert.match(html, /Ventas/);
-  assert.match(html, /\+5491100000001/);
+test('canales muestra cada línea una vez con su estado y opciones avanzadas', () => {
+  const html = renderToStaticMarkup(<ChannelList settings={{ token: 'prueba', refresh() {} }} onPair={() => {}} channels={[
+    { id: '1', phone_number: '+5491100000001', display_name: 'Ventas', connection_status: 'connected', connection_type: 'whatsapp_web' },
+    { id: '2', phone_number: '+5491100000002', display_name: 'Soporte', connection_status: 'disconnected', connection_type: 'whatsapp_web' },
+  ]} />);
+  assert.equal(html.match(/Ventas/g)?.length, 1);
+  assert.equal(html.match(/\+5491100000001/g)?.length, 1);
   assert.match(html, /Conectado/);
-  assert.match(html, /las conexiones de WhatsApp Web muestran el estado del servidor/);
-  assert.match(renderToStaticMarkup(<ChannelList channels={[]} />), /No hay canales registrados/);
+  assert.match(html, /Reconectar/);
+  assert.match(html, /<summary>Configuración avanzada<\/summary>/);
+  assert.match(renderToStaticMarkup(<Channels token="prueba" />), /WhatsApp de tu empresa/);
 });
