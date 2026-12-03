@@ -45,7 +45,7 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
   const orgPath = `${base}/:organizationId`;
 
   app.get(base, privileged, async () => ({
-    organizations: (await pool.query('SELECT id,name,slug,status FROM organizations ORDER BY name,id')).rows,
+    organizations: (await pool.query('SELECT id,name,slug,status FROM organizations WHERE archived_at IS NULL ORDER BY name,id')).rows,
   }));
   app.post(base, privileged, async (request, reply) => {
     const body = request.body as { name?: unknown; slug?: unknown } | null;
@@ -64,9 +64,29 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
     return created ? reply.code(201).send(created) : reply.code(409).send({ error: 'Ese identificador de empresa ya existe.' });
   });
 
+  app.delete<{ Params: Organization }>(orgPath, privileged, async (request, reply) => {
+    const { organizationId } = request.params;
+    if (!uuid.test(organizationId)) return reply.code(404).send(notFound);
+    const result = await transaction(pool, async (db) => {
+      const org = await db.query('SELECT id FROM organizations WHERE id=$1 AND archived_at IS NULL FOR UPDATE', [organizationId]);
+      if (!org.rowCount) return 404;
+      const channels = await db.query(`SELECT 1 FROM channel_accounts a WHERE a.organization_id=$1 AND a.connection_type='whatsapp_web'
+        AND (a.connection_status <> 'revoked' OR EXISTS (SELECT 1 FROM whatsapp_auth_state s WHERE s.channel_account_id=a.id)) LIMIT 1`, [organizationId]);
+      if (channels.rowCount) return 409;
+      await db.query("UPDATE organizations SET status='disabled', archived_at=now() WHERE id=$1", [organizationId]);
+      await db.query('DELETE FROM auth_sessions s USING users u WHERE s.user_id=u.id AND u.organization_id=$1', [organizationId]);
+      await db.query('UPDATE operator_invitations SET revoked_at=now(), secret_encrypted=NULL WHERE organization_id=$1 AND used_at IS NULL AND revoked_at IS NULL', [organizationId]);
+      await audit(db, organizationId, request.principal!.id, 'platform.organization.archive', organizationId, 204);
+      return 204;
+    });
+    if (result === 409) return reply.code(409).send({ error: 'Desvinculá las líneas de WhatsApp de esta empresa antes de eliminarla del panel.' });
+    return result === 204 ? reply.code(204).send() : reply.code(404).send(notFound);
+  });
+
   app.get<{ Params: Organization }>(`${orgPath}/operators`, privileged, async ({ params }, reply) => {
     if (!uuid.test(params.organizationId)) return reply.code(404).send(notFound);
-    const result = await pool.query("SELECT id,email,display_name,status FROM users WHERE organization_id=$1 AND role='operator' ORDER BY display_name,id", [params.organizationId]);
+    const result = await pool.query(`SELECT u.id,u.email,u.display_name,u.status FROM users u JOIN organizations o ON o.id=u.organization_id
+      WHERE o.id=$1 AND o.archived_at IS NULL AND u.archived_at IS NULL AND u.role='operator' ORDER BY u.display_name,u.id`, [params.organizationId]);
     return { operators: result.rows };
   });
   app.patch<{ Params: Organization & { userId: string } }>(`${orgPath}/operators/:userId`, privileged, async (request, reply) => {
@@ -75,7 +95,9 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
     if (!uuid.test(organizationId) || !uuid.test(userId)) return reply.code(404).send(notFound);
     if (status !== 'active' && status !== 'disabled') return reply.code(400).send(invalid);
     const updated = await transaction(pool, async (db) => {
-      const result = await db.query("UPDATE users SET status=$1 WHERE id=$2 AND organization_id=$3 AND role='operator' RETURNING id", [status, userId, organizationId]);
+      const result = await db.query(`UPDATE users u SET status=$1 FROM organizations o
+        WHERE u.id=$2 AND u.organization_id=$3 AND u.role='operator' AND u.archived_at IS NULL
+          AND o.id=u.organization_id AND o.archived_at IS NULL RETURNING u.id`, [status, userId, organizationId]);
       if (!result.rowCount) return false;
       if (status === 'disabled') await db.query('DELETE FROM auth_sessions WHERE user_id=$1', [userId]);
       await audit(db, organizationId, request.principal!.id, 'platform.operator.status', userId, 200);
@@ -84,12 +106,30 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
     return updated ? { status } : reply.code(404).send(notFound);
   });
 
+  app.delete<{ Params: Organization & { userId: string } }>(`${orgPath}/operators/:userId`, privileged, async (request, reply) => {
+    const { organizationId, userId } = request.params;
+    if (!uuid.test(organizationId) || !uuid.test(userId)) return reply.code(404).send(notFound);
+    const result = await transaction(pool, async (db) => {
+      const { rows: [operator] } = await db.query<{ status: string }>(`SELECT u.status FROM users u JOIN organizations o ON o.id=u.organization_id
+        WHERE o.id=$1 AND o.archived_at IS NULL AND u.id=$2 AND u.role='operator' AND u.archived_at IS NULL FOR UPDATE OF u`, [organizationId, userId]);
+      if (!operator) return 404;
+      if (operator.status !== 'disabled') return 409;
+      await db.query('UPDATE users SET archived_at=now() WHERE id=$1', [userId]);
+      await db.query('DELETE FROM auth_sessions WHERE user_id=$1', [userId]);
+      await audit(db, organizationId, request.principal!.id, 'platform.operator.archive', userId, 204);
+      return 204;
+    });
+    if (result === 409) return reply.code(409).send({ error: 'Desactivá al operador antes de eliminarlo del panel.' });
+    return result === 204 ? reply.code(204).send() : reply.code(404).send(notFound);
+  });
+
   app.get<{ Params: Organization }>(`${orgPath}/invitations`, privileged, async ({ params }, reply) => {
     if (!uuid.test(params.organizationId)) return reply.code(404).send(notFound);
     const result = await pool.query(`SELECT id,email,expires_at,
       CASE WHEN used_at IS NOT NULL THEN 'accepted' WHEN revoked_at IS NOT NULL THEN 'revoked'
            WHEN expires_at <= now() THEN 'expired' ELSE 'pending' END AS status
-      FROM operator_invitations WHERE organization_id=$1 ORDER BY created_at DESC,id`, [params.organizationId]);
+      FROM operator_invitations WHERE organization_id=$1
+        AND EXISTS (SELECT 1 FROM organizations WHERE id=$1 AND archived_at IS NULL) ORDER BY created_at DESC,id`, [params.organizationId]);
     return { invitations: result.rows };
   });
   app.post<{ Params: Organization }>(`${orgPath}/invitations`, privileged, async (request, reply) => {
@@ -100,7 +140,7 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply.code(400).send(invalid);
     const token = randomBytes(32).toString('hex');
     const result = await transaction(pool, async (db) => {
-      if (!(await db.query("SELECT 1 FROM organizations WHERE id=$1 AND status='active'", [organizationId])).rowCount) return 404;
+      if (!(await db.query("SELECT 1 FROM organizations WHERE id=$1 AND status='active' FOR SHARE", [organizationId])).rowCount) return 404;
       await lockInvitationEmail(db, email);
       if ((await db.query('SELECT 1 FROM users WHERE lower(email)=$1', [email])).rowCount) return 409;
       const { rows: revoked } = await db.query<{ id: string }>(`UPDATE operator_invitations SET revoked_at=now(),secret_encrypted=NULL
@@ -147,8 +187,9 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
     }
     const result = await transaction(pool, async (db) => {
       const hashOfToken = digest(token);
-      const { rows: [candidate] } = await db.query<{ email: string }>('SELECT email FROM operator_invitations WHERE token_hash=$1', [hashOfToken]);
+      const { rows: [candidate] } = await db.query<{ email: string; organization_id: string }>('SELECT email,organization_id FROM operator_invitations WHERE token_hash=$1', [hashOfToken]);
       if (!candidate) return 410;
+      if (!(await db.query("SELECT 1 FROM organizations WHERE id=$1 AND status='active' FOR SHARE", [candidate.organization_id])).rowCount) return 410;
       // Lock the email before any invite rows so competing links can revoke one another without a deadlock.
       await lockInvitationEmail(db, candidate.email);
       const { rows: [invite] } = await db.query<Invitation>(`${activeInvitation} FOR UPDATE OF i`, [hashOfToken]);

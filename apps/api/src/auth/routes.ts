@@ -283,8 +283,10 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   app.post('/api/channels', { preHandler: requireOperator }, async (request, reply) => {
     const body = request.body as { displayName?: unknown } | null;
     if (typeof body?.displayName !== 'string' || !body.displayName.trim() || body.displayName.length > 100) return reply.code(400).send({ error: 'Nombre inválido' });
-    const result = await pool.query<{ id: string }>("INSERT INTO channel_accounts (organization_id, display_name, connection_type, connection_status, created_by_user_id) VALUES ($1,$2,'whatsapp_web','disconnected',$3) RETURNING id", [request.principal!.organization_id, body.displayName.trim(), request.principal!.id]);
-    return reply.code(201).send({ id: result.rows[0]!.id });
+    const result = await pool.query<{ id: string }>(`WITH available AS (SELECT id FROM organizations WHERE id=$1 AND status='active' FOR SHARE)
+      INSERT INTO channel_accounts (organization_id, display_name, connection_type, connection_status, created_by_user_id)
+      SELECT id,$2,'whatsapp_web','disconnected',$3 FROM available RETURNING id`, [request.principal!.organization_id, body.displayName.trim(), request.principal!.id]);
+    return result.rows[0] ? reply.code(201).send({ id: result.rows[0].id }) : reply.code(404).send({ error: 'Empresa no disponible.' });
   });
   async function ownChannel(request: FastifyRequest, reply: FastifyReply) {
     const id = (request.params as { id: string }).id;
@@ -293,8 +295,19 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     if (!result.rowCount) await reply.code(404).send({ error: 'Canal no encontrado' });
   }
   app.post('/api/channels/:id/connect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
-    try { await whatsapp.start((request.params as { id: string }).id); return reply.code(202).send({ status: 'starting' }); }
-    catch { return reply.code(503).send({ error: 'No se pudo iniciar la conexión. Revisá la configuración del servidor.' }); }
+    const { id } = request.params as { id: string };
+    const { rows: [state] } = await pool.query<{ available: boolean; reactivated: boolean }>(`WITH available AS (
+      SELECT id FROM organizations WHERE id=$2 AND status='active' FOR SHARE
+    ), reactivated AS (
+      UPDATE channel_accounts a SET connection_status='awaiting_qr' FROM available o
+      WHERE a.id=$1 AND a.organization_id=o.id AND a.connection_status='revoked' RETURNING a.id
+    ) SELECT EXISTS (SELECT 1 FROM available) AS available, EXISTS (SELECT 1 FROM reactivated) AS reactivated`, [id, request.principal!.organization_id]);
+    if (!state?.available) return reply.code(404).send({ error: 'Empresa no disponible.' });
+    try { await whatsapp.start(id); return reply.code(202).send({ status: 'starting' }); }
+    catch {
+      if (state.reactivated) await pool.query("UPDATE channel_accounts SET connection_status='revoked' WHERE id=$1 AND connection_status='awaiting_qr'", [id]);
+      return reply.code(503).send({ error: 'No se pudo iniciar la conexión. Revisá la configuración del servidor.' });
+    }
   });
   app.get('/api/channels/:id/connection', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     const result = whatsapp.get((request.params as { id: string }).id);

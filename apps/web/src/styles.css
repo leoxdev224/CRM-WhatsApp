@@ -309,4 +309,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .platform-list small { display: block; color: #52675c; }
 .platform-action { background: #fff; color: #24553f; border: 1px solid #c7d8ce; border-radius: 7px; min-height: 38px; padding: 7px 12px; font-size: 13px; font-weight: 650; }
 .platform-action:hover:not(:disabled) { background: #eef5ef; }
+.platform-company-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 9px 12px; margin-bottom: 16px; }
+.platform-company-controls .platform-select { flex: 1 1 210px; margin: 0; }
+.platform-company-controls .platform-action { min-height: 42px; }
+.platform-row-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.platform-action.platform-action-danger { color: #923934; border-color: #e3c3bf; }
+.platform-action.platform-action-danger:hover:not(:disabled) { background: #fff1ef; }
 .login-form #invitation-password { margin-top: -12px; color: #52675c; }
