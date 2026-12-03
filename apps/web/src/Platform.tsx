@@ -87,6 +87,25 @@ export function Platform({ token }: { token: string }) {
     });
   }
 
+  function removeCompany(company: Organization) {
+    if (!window.confirm(`¿Eliminar ${company.name} del panel? Sus operadores perderán el acceso. Los chats y el historial se conservan.`)) return;
+    void mutate(async () => {
+      await request(token, `${base}/${company.id}`, { method: 'DELETE' });
+      setOrganizations(current => current?.filter(org => org.id !== company.id) ?? []);
+      select('');
+      setNotice('Empresa eliminada del panel.');
+    });
+  }
+
+  function removeOperator(operator: Operator) {
+    if (!window.confirm(`¿Eliminar a ${operator.display_name} del panel? Sus acciones anteriores seguirán en el historial.`)) return;
+    void mutate(async () => {
+      await request(token, `${orgPath}/operators/${operator.id}`, { method: 'DELETE' });
+      setTeam(current => current && { ...current, operators: current.operators.filter(user => user.id !== operator.id) });
+      setNotice('Operador eliminado del panel.');
+    });
+  }
+
   return <section className="platform" aria-labelledby="platform-title">
     <header className="inbox-header"><h1 id="platform-title">Empresas</h1></header>
     <section className="platform-section" aria-labelledby="company-create">
@@ -101,11 +120,14 @@ export function Platform({ token }: { token: string }) {
       <h2 id="company-users">Usuarios por empresa</h2>
       {organizations === null && !error && <p role="status">Cargando empresas…</p>}
       {organizations?.length === 0 && <p>No hay empresas registradas.</p>}
-      {!!organizations?.length && <label className="platform-select">Empresa
-        <select value={selected} disabled={busy} onChange={event => select(event.target.value)}>
-          {organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
-        </select>
-      </label>}
+      {!!organizations?.length && <div className="platform-company-controls">
+        <label className="platform-select">Empresa
+          <select value={selected} disabled={busy} onChange={event => select(event.target.value)}>
+            {organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
+          </select>
+        </label>
+        {active && <button type="button" className="platform-action platform-action-danger" disabled={busy} onClick={() => removeCompany(active)}>Eliminar empresa</button>}
+      </div>}
       {active?.status === 'active' && <form className="channel-form" onSubmit={invite}>
         <label>Correo del operador<input name="email" type="email" required maxLength={254} /></label>
         <button className="button-primary" disabled={busy}>Generar invitación</button>
@@ -124,11 +146,14 @@ export function Platform({ token }: { token: string }) {
         {team.operators.length === 0 ? <p>Todavía no hay operadores.</p> : <ul className="platform-list">
           {team.operators.map(user => <li key={user.id}>
             <div><strong>{user.display_name}</strong><small>{user.email} · {user.status === 'active' ? 'Activo' : 'Desactivado'}</small></div>
-            <button type="button" className="platform-action" disabled={busy} onClick={() => void mutate(async () => {
-              const status = user.status === 'active' ? 'disabled' : 'active';
-              await request(token, `${orgPath}/operators/${user.id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
-              setNotice(status === 'disabled' ? 'Cuenta desactivada.' : 'Cuenta reactivada.');
-            })}>{user.status === 'active' ? 'Desactivar' : 'Reactivar'}</button>
+            <div className="platform-row-actions">
+              <button type="button" className="platform-action" disabled={busy} onClick={() => void mutate(async () => {
+                const status = user.status === 'active' ? 'disabled' : 'active';
+                await request(token, `${orgPath}/operators/${user.id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+                setNotice(status === 'disabled' ? 'Cuenta desactivada.' : 'Cuenta reactivada.');
+              })}>{user.status === 'active' ? 'Desactivar' : 'Reactivar'}</button>
+              {user.status === 'disabled' && <button type="button" className="platform-action platform-action-danger" aria-label={`Eliminar a ${user.display_name}`} disabled={busy} onClick={() => removeOperator(user)}>Eliminar</button>}
+            </div>
           </li>)}
         </ul>}
         <h3>Invitaciones</h3>
