@@ -7,6 +7,12 @@ import { normalizeMessageStatus } from './message-status.js';
 
 type StatusEvent = { externalId: string; status: number };
 
+/** Devuelve +número para identificadores 549...@s.whatsapp.net; los @lid no exponen el número. */
+function phoneFromJid(jid: string): string | null {
+  const match = /^([1-9][0-9]{6,14})@s\.whatsapp\.net$/.exec(jid);
+  return match ? `+${match[1]}` : null;
+}
+
 export class WhatsAppIngestion {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
@@ -81,16 +87,33 @@ export class WhatsAppIngestion {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`chat:${channel}:${message.chatId}`]);
     const duplicate = await client.query('SELECT 1 FROM messages WHERE channel_account_id=$1 AND provider_message_id=$2', [channel, message.externalId]);
     if (duplicate.rowCount) return;
-    const existing = await client.query<{ id: string }>('SELECT id FROM conversations WHERE channel_account_id=$1 AND external_id=$2', [channel, message.chatId]);
+    const existing = await client.query<{ id: string; contact_id: string | null }>('SELECT id,contact_id FROM conversations WHERE channel_account_id=$1 AND external_id=$2', [channel, message.chatId]);
     let conversation = existing.rows[0]?.id;
+    const phone = phoneFromJid(message.chatId);
+    if (existing.rows[0]?.contact_id && phone && message.displayName) {
+      await client.query(`UPDATE contacts SET display_name=$4 WHERE id=$1 AND organization_id=$2 AND phone_number=$3
+        AND source='whatsapp' AND (display_name=phone_number OR display_name=$5)`,
+      [existing.rows[0].contact_id, org, phone, message.displayName.slice(0, 100), message.chatId]);
+    }
     if (!conversation) {
       let contact: string | null = null;
       if (message.kind === 'individual') {
         const identity = await client.query<{ contact_id: string }>('SELECT contact_id FROM contact_identities WHERE channel_account_id=$1 AND external_id=$2', [channel, message.chatId]);
         contact = identity.rows[0]?.contact_id ?? null;
         if (!contact) {
-          const inserted = await client.query<{ id: string }>('INSERT INTO contacts (organization_id,display_name) VALUES ($1,$2) RETURNING id', [org, message.displayName || message.chatId]);
-          contact = inserted.rows[0]!.id;
+          // Los chats con número visible se unen al contacto de la empresa con ese número (por ejemplo, uno importado).
+          const name = message.displayName || phone || message.chatId;
+          const inserted = phone
+            ? await client.query<{ id: string }>(`INSERT INTO contacts (organization_id,display_name,phone_number) VALUES ($1,$2,$3)
+                ON CONFLICT (organization_id, phone_number) WHERE phone_number IS NOT NULL DO NOTHING
+                RETURNING id`, [org, name, phone])
+            : await client.query<{ id: string }>('INSERT INTO contacts (organization_id,display_name) VALUES ($1,$2) RETURNING id', [org, name]);
+          contact = inserted.rows[0]?.id ?? null;
+          if (!contact && phone) {
+            const saved = await client.query<{ id: string }>('SELECT id FROM contacts WHERE organization_id=$1 AND phone_number=$2 FOR KEY SHARE', [org, phone]);
+            contact = saved.rows[0]?.id ?? null;
+          }
+          if (!contact) throw new Error('No se encontró el contacto del mensaje.');
           await client.query('INSERT INTO contact_identities (organization_id,channel_account_id,contact_id,external_id) VALUES ($1,$2,$3,$4)', [org, channel, contact, message.chatId]);
         }
       }

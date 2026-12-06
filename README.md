@@ -130,6 +130,10 @@ Para responder, la conversación debe estar asignada al usuario que envía. La A
 
 La política propuesta de seguridad, auditoría, retención y copias cifradas está en [seguridad y operación](docs/security-operations.md). Las pruebas y pendientes de acceso, permisos y doble factor están en [validación de acceso](docs/validacion-acceso.md).
 
+## Contactos
+
+La sección **Contactos** reúne la base de clientes con etiquetas, un embudo de ventas por etapas e importación desde CSV. Los chats que llegan desde un número ya cargado se unen a ese contacto, y la bandeja se puede filtrar por etiqueta. Requiere la migración 016 y, con un rol de base limitado, `deploy/contacts-grants.sql`. Detalle en [docs/contactos.md](docs/contactos.md).
+
 ## Organización
 
 ```text

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Chat } from './Chat.js';
 import { contactTitle, inboxTime, initials } from './chat-display.js';
+import { TagChip } from './api.js';
+import type { Tag } from './api.js';
 
 type Conversation = {
   id: string; kind: string; contact_name: string; contact_phone: string | null;
   channel_name: string; channel_phone: string | null; status: string; operator_name: string | null;
-  last_message: string | null; last_message_type: string | null; last_message_direction: string | null; last_message_at: string | null;
+  last_message: string | null; last_message_type: string | null; last_message_direction: string | null; last_message_at: string | null; tags?: Tag[];
 };
 type Option = { id: string; display_name: string; phone_number?: string | null };
 const statuses: Record<string, string> = { open: 'Abierta', pending: 'En espera', resolved: 'Resuelta', spam: 'Spam' };
@@ -24,18 +26,21 @@ export function ConversationList({ conversations, onSelect, selected }: { conver
           <span className="conversation-primary"><strong>{title}</strong>{item.last_message_at && <time className="conversation-time" dateTime={item.last_message_at}>{inboxTime(item.last_message_at)}</time>}</span>
           <span className="conversation-preview">{item.last_message_direction === 'outgoing' ? 'Vos: ' : ''}{item.last_message || (item.last_message_type ? messageTypes[item.last_message_type] ?? 'Mensaje' : 'Sin mensajes')}</span>
           <span className="conversation-meta"><span>{item.channel_name}</span><span className="conversation-status" data-status={item.status}>{state}</span></span>
+          {!!item.tags?.length && <span className="tag-list">{item.tags.map((tag) => <TagChip key={tag.id} tag={tag} />)}</span>}
         </span>
       </button>
     </li>;
   })}</ul>;
 }
 
-export function Inbox({ token }: { token: string }) {
+export function Inbox({ token, visible }: { token: string; visible: boolean }) {
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [channel, setChannel] = useState('');
   const [status, setStatus] = useState('');
   const [operator, setOperator] = useState('');
+  const [tag, setTag] = useState('');
+  const [tags, setTags] = useState<Tag[]>([]);
   const [page, setPage] = useState(0);
   const [items, setItems] = useState<Conversation[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -47,18 +52,26 @@ export function Inbox({ token }: { token: string }) {
   const [operatorFilterOpen, setOperatorFilterOpen] = useState(false);
   useEffect(() => { const timer = window.setTimeout(() => { setDebounced(search); setPage(0); }, 300); return () => window.clearTimeout(timer); }, [search]);
   useEffect(() => {
+    if (!visible) return;
     const controller = new AbortController();
     void fetch('/api/inbox/options', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
       .then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<{ channels: Option[]; operators: Option[] }>; })
       .then((data) => { setOptions(data); setOptionsError(false); })
       .catch(() => { if (!controller.signal.aborted) setOptionsError(true); });
+    void fetch('/api/tags', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
+      .then((response) => (response.ok ? response.json() as Promise<{ tags: Tag[] }> : { tags: [] }))
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setTags(data.tags);
+        if (tag && !data.tags.some((item) => item.id === tag)) { setTag(''); setPage(0); }
+      }).catch(() => {});
     return () => controller.abort();
-  }, [token, retry]);
+  }, [token, retry, visible, tag]);
   useEffect(() => {
     const controller = new AbortController();
     let sequence = 0;
     setItems(null); setError('');
-    const params = new URLSearchParams({ search: debounced, channel, status, operator, limit: '20', offset: String(page * 20) });
+    const params = new URLSearchParams({ search: debounced, channel, status, operator, tag, limit: '20', offset: String(page * 20) });
     async function load() {
       const current = ++sequence;
       try {
@@ -71,7 +84,7 @@ export function Inbox({ token }: { token: string }) {
     void load();
     const timer = window.setInterval(() => { void load(); }, 5000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [token, debounced, channel, status, operator, page, retry]);
+  }, [token, debounced, channel, status, operator, tag, page, retry]);
 
   return <section className={`inbox${selected ? ' inbox-has-selection' : ''}`} aria-label="Bandeja de conversaciones">
     <section className="inbox-queue" aria-labelledby="inbox-title">
@@ -82,6 +95,7 @@ export function Inbox({ token }: { token: string }) {
         <label><span className="sr-only">Estado</span><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}><option value="">Estado</option>{Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
         <button type="button" className="filter-toggle" aria-label="Filtro de responsable" aria-controls="operator-filter" aria-expanded={operatorFilterOpen} data-active={Boolean(operator)} title="Filtro de responsable" onClick={() => setOperatorFilterOpen((open) => !open)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h8m4 0h6M3 17h4m4 0h10"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
         <label id="operator-filter" className="inbox-operator" hidden={!operatorFilterOpen}>Responsable<select value={operator} onChange={(event) => { setOperator(event.target.value); setPage(0); }}><option value="">Todos</option><option value="unassigned">Sin asignar</option>{options?.operators.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
+        {tags.length > 0 && <label className="inbox-tag-filter"><span className="sr-only">Etiqueta</span><select value={tag} onChange={(event) => { setTag(event.target.value); setPage(0); }}><option value="">Todas las etiquetas</option>{tags.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
       </div>
       <div className="inbox-results">
         {optionsError && <p role="alert" className="inbox-error">No se pudieron cargar los filtros. <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
