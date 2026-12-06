@@ -148,9 +148,20 @@ export class WhatsAppManager {
       });
       entry.socket = socket;
       const pending: Array<{ type: 'messages'; data: WAMessage[] } | { type: 'statuses'; data: WAMessageUpdate[] }> = [];
+      const withPhoneAlias = async (message: WAMessage) => {
+        const { remoteJid, remoteJidAlt, fromMe } = message.key;
+        if (fromMe !== false || !remoteJid?.endsWith('@lid')) return message;
+        const alternative = remoteJidAlt?.endsWith('@s.whatsapp.net') ? remoteJidAlt
+          : await socket.signalRepository.lidMapping.getPNForLID(remoteJid).catch(() => null);
+        const phone = alternative ? jidNormalizedUser(alternative) : '';
+        return phone.endsWith('@s.whatsapp.net') ? { ...message, key: { ...message.key, remoteJidAlt: phone } } : message;
+      };
       const deliver = (event: (typeof pending)[number]) => {
         if (!this.ingestion) return;
-        const promise = event.type === 'messages' ? this.ingestion.messages(id, event.data) : this.ingestion.statuses(id, event.data);
+        const ingestion = this.ingestion;
+        const promise = event.type === 'messages'
+          ? Promise.all(event.data.map(withPhoneAlias)).then(messages => ingestion.messages(id, messages))
+          : ingestion.statuses(id, event.data);
         void promise.catch(() => this.reportError('whatsapp_event_enqueue_failed'));
       };
       const receive = (event: (typeof pending)[number]) => {

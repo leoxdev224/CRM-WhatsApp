@@ -73,7 +73,8 @@ export function ContactForm({ token, contact, tags, stages, onDone, onClose }: {
       <label>Etapa del embudo<select value={stageId} onChange={(event) => setStageId(event.target.value)}><option value="">Sin etapa</option>{stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>
       <div className="crm-field"><span>Etiquetas</span><TagPicker tags={tags} selected={tagIds} onChange={setTagIds} /></div>
       <label>Notas<textarea rows={3} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
-      <label className="crm-check"><input type="checkbox" checked={optIn} onChange={(event) => setOptIn(event.target.checked)} />Aceptó recibir mensajes de campañas</label>
+      <label className="crm-check"><input type="checkbox" checked={optIn} disabled={Boolean(contact?.opted_out_at)} onChange={(event) => setOptIn(event.target.checked)} />Aceptó recibir mensajes de campañas</label>
+      {contact?.opted_out_at && <small className="details-hint">Pidió la baja de campañas el {new Date(contact.opted_out_at).toLocaleDateString('es-AR')}.</small>}
       {contact?.opt_in_at && optIn && <small className="details-hint">Consentimiento registrado el {new Date(contact.opt_in_at).toLocaleDateString('es-AR')}.</small>}
       {error && <p role="alert" className="channel-error">{error}</p>}
       <footer>

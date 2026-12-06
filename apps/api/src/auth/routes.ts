@@ -4,6 +4,8 @@ import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
 import { registerPlatformRoutes } from './platform.js';
 import { registerContactRoutes } from '../crm/contacts.js';
+import { registerCampaignRoutes } from '../crm/campaigns.js';
+import type { CampaignTransport } from '../crm/campaign-policy.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
@@ -20,7 +22,7 @@ const sessionToken = (request: FastifyRequest) => {
   return match?.[1];
 };
 
-export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAppManager) {
+export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAppManager, campaignTransport: CampaignTransport = whatsapp) {
   app.decorateRequest('principal', null);
   const auditedRoutes: Record<string, string> = {
     'POST /api/auth/login': 'login', 'POST /api/auth/logout': 'logout',
@@ -33,6 +35,9 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     'POST /api/tags': 'tag.create', 'PATCH /api/tags/:id': 'tag.update', 'DELETE /api/tags/:id': 'tag.delete',
     'POST /api/pipeline/stages': 'stage.create', 'PATCH /api/pipeline/stages/:id': 'stage.update',
     'PUT /api/pipeline/stages/order': 'stage.order', 'DELETE /api/pipeline/stages/:id': 'stage.delete',
+    'POST /api/campaigns': 'campaign.create', 'PATCH /api/campaigns/:id': 'campaign.update', 'DELETE /api/campaigns/:id': 'campaign.delete',
+    'POST /api/campaigns/:id/launch': 'campaign.launch', 'POST /api/campaigns/:id/pause': 'campaign.pause',
+    'POST /api/campaigns/:id/resume': 'campaign.resume', 'POST /api/campaigns/:id/cancel': 'campaign.cancel',
   };
   app.addHook('onSend', async (request, reply, payload) => {
     const action = auditedRoutes[request.method + ' ' + request.routeOptions.url];
@@ -123,6 +128,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   }
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
   registerContactRoutes(app, pool, requireOperator);
+  registerCampaignRoutes(app, pool, requireOperator, campaignTransport);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [digest(sessionToken(request)!)]);

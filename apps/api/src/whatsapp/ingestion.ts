@@ -4,6 +4,7 @@ import type { WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
 import { normalizeMessage } from './normalize-message.js';
 import type { NormalizedMessage } from './normalize-message.js';
 import { normalizeMessageStatus } from './message-status.js';
+import { isUnsubscribe } from '../crm/campaign-policy.js';
 
 type StatusEvent = { externalId: string; status: number };
 
@@ -84,9 +85,14 @@ export class WhatsAppIngestion {
   }
   private async saveMessage(client: PoolClient, org: string, channel: string, message: NormalizedMessage) {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`message:${channel}:${message.externalId}`]);
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`chat:${channel}:${message.chatId}`]);
     const duplicate = await client.query('SELECT 1 FROM messages WHERE channel_account_id=$1 AND provider_message_id=$2', [channel, message.externalId]);
     if (duplicate.rowCount) return;
+    const alternative = message.alternateJid;
+    if (alternative && phoneFromJid(alternative) && (await client.query(`SELECT 1 FROM conversations
+      WHERE organization_id=$1 AND channel_account_id=$2 AND external_id=$3`, [org, channel, alternative])).rowCount) {
+      message = { ...message, chatId: alternative };
+    }
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`chat:${channel}:${message.chatId}`]);
     const existing = await client.query<{ id: string; contact_id: string | null }>('SELECT id,contact_id FROM conversations WHERE channel_account_id=$1 AND external_id=$2', [channel, message.chatId]);
     let conversation = existing.rows[0]?.id;
     const phone = phoneFromJid(message.chatId);
@@ -125,5 +131,26 @@ export class WhatsAppIngestion {
       ON CONFLICT (organization_id,channel_account_id,provider_message_id) DO NOTHING`, [org, channel, conversation, message.externalId, message.direction, message.messageType, message.body, message.occurredAt, message.senderId]);
     await client.query('DELETE FROM whatsapp_pending_statuses WHERE channel_account_id=$1 AND provider_message_id=$2', [channel, message.externalId]);
     await client.query('UPDATE conversations SET last_message_at=GREATEST(COALESCE(last_message_at,$2),$2) WHERE id=$1', [conversation, message.occurredAt]);
+    if (message.kind === 'individual' && message.direction === 'incoming' && message.messageType === 'text' && message.body && isUnsubscribe(message.body)) {
+      await this.optOut(client, org, channel, conversation!, phone ?? (message.alternateJid ? phoneFromJid(message.alternateJid) : null));
+    }
+  }
+
+  private async optOut(client: PoolClient, organization: string, channel: string, conversation: string, phone: string | null) {
+    const { rows: [identity] } = await client.query<{ contact_id: string; preferred: string; phone: string | null }>(`SELECT c.contact_id,
+      COALESCE(known.id,c.contact_id) AS preferred, COALESCE($3,linked.phone_number) AS phone
+      FROM conversations c JOIN contacts linked ON linked.id=c.contact_id AND linked.organization_id=c.organization_id
+      LEFT JOIN contacts known ON known.organization_id=c.organization_id AND known.phone_number=$3
+      WHERE c.id=$2 AND c.organization_id=$1`, [organization, conversation, phone]);
+    if (!identity?.contact_id) return;
+    const changed = await client.query<{ id: string }>(`UPDATE contacts SET marketing_opt_in=false,opt_in_at=NULL,opted_out_at=now()
+      WHERE organization_id=$1 AND id=ANY($2::uuid[]) AND opted_out_at IS NULL RETURNING id`, [organization, [identity.contact_id, identity.preferred]]);
+    if (!changed.rowCount) return;
+    await client.query(`UPDATE campaign_recipients SET status='skipped',error_code='opted_out'
+      WHERE organization_id=$1 AND status='pending' AND contact_id=ANY($2::uuid[])`, [organization, changed.rows.map(row => row.id)]);
+    if (changed.rows.some(row => row.id === identity.preferred)) {
+      await client.query(`INSERT INTO campaign_opt_out_replies (contact_id,organization_id,channel_account_id,conversation_id,phone)
+        VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [identity.contact_id, organization, channel, conversation, identity.phone]);
+    }
   }
 }
