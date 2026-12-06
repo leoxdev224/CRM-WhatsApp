@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
 import { registerPlatformRoutes } from './platform.js';
+import { registerContactRoutes } from '../crm/contacts.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
@@ -27,6 +28,11 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     'POST /api/channels/:id/disconnect': 'channel.disconnect', 'PUT /api/channels/:id/proxy': 'channel.proxy.update',
     'PATCH /api/conversations/:id': 'conversation.update', 'POST /api/conversations/:id/notes': 'note.create',
     'POST /api/conversations/:id/messages': 'message.send', 'GET /api/audit': 'audit.read',
+    'POST /api/contacts': 'contact.create', 'PATCH /api/contacts/:id': 'contact.update', 'DELETE /api/contacts/:id': 'contact.delete',
+    'PUT /api/contacts/:id/tags': 'contact.tags', 'POST /api/contacts/import': 'contact.import',
+    'POST /api/tags': 'tag.create', 'PATCH /api/tags/:id': 'tag.update', 'DELETE /api/tags/:id': 'tag.delete',
+    'POST /api/pipeline/stages': 'stage.create', 'PATCH /api/pipeline/stages/:id': 'stage.update',
+    'PUT /api/pipeline/stages/order': 'stage.order', 'DELETE /api/pipeline/stages/:id': 'stage.delete',
   };
   app.addHook('onSend', async (request, reply, payload) => {
     const action = auditedRoutes[request.method + ' ' + request.routeOptions.url];
@@ -116,6 +122,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     if (!reply.sent && request.principal?.role !== 'platform_admin') await reply.code(403).send({ error: 'Permiso denegado' });
   }
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
+  registerContactRoutes(app, pool, requireOperator);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [digest(sessionToken(request)!)]);
@@ -132,9 +139,10 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   });
   app.get('/api/conversations', { preHandler: requireOperator }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
-    const { search = '', channel = '', status = '', operator = '', limit = '20', offset = '0' } = query;
+    const { search = '', channel = '', status = '', operator = '', tag = '', limit = '20', offset = '0' } = query;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if ([search, channel, status, operator, limit, offset].some((value) => typeof value !== 'string') ||
+    if ([search, channel, status, operator, tag, limit, offset].some((value) => typeof value !== 'string') ||
+      (tag !== '' && !uuid.test(tag as string)) ||
       (search as string).length > 100 || (channel !== '' && !uuid.test(channel as string)) ||
       (operator !== '' && operator !== 'unassigned' && !uuid.test(operator as string)) ||
       (status !== '' && !['open', 'pending', 'resolved', 'spam'].includes(status as string)) ||
@@ -143,7 +151,9 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     const result = await pool.query(`SELECT c.id,c.channel_account_id,c.contact_id,c.kind,c.status,c.last_message_at,c.assigned_user_id,
       COALESCE(contact.display_name, c.external_id) AS contact_name, contact.phone_number AS contact_phone,
       account.display_name AS channel_name, account.phone_number AS channel_phone, operator.display_name AS operator_name,
-      last.body AS last_message,last.message_type AS last_message_type,last.direction AS last_message_direction
+      last.body AS last_message,last.message_type AS last_message_type,last.direction AS last_message_direction,
+      COALESCE((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'color',t.color) ORDER BY lower(t.name)) FROM contact_tags ct
+        JOIN tags t ON t.id=ct.tag_id AND t.organization_id=ct.organization_id WHERE ct.contact_id=c.contact_id AND ct.organization_id=c.organization_id),'[]'::json) AS tags
       FROM conversations c
       JOIN channel_accounts account ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
@@ -152,8 +162,9 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
       WHERE c.organization_id=$1 AND ($2='' OR position(lower($2) in lower(concat_ws(' ',contact.display_name,contact.phone_number,c.external_id)))>0)
       AND ($3='' OR c.channel_account_id::text=$3) AND ($4='' OR c.status=$4)
       AND ($5='' OR ($5='unassigned' AND c.assigned_user_id IS NULL) OR c.assigned_user_id::text=$5)
+      AND ($8='' OR EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.contact_id=c.contact_id AND ct.organization_id=c.organization_id AND ct.tag_id::text=$8))
       ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
-    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset)]);
+    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), tag]);
     return { conversations: result.rows.slice(0, Number(limit)), hasMore: result.rows.length > Number(limit) };
   });
   app.get('/api/inbox/options', { preHandler: requireOperator }, async (request) => {
@@ -217,7 +228,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuid.test(id) || typeof before !== 'string' || (before !== '' && !uuid.test(before))) return reply.code(400).send({ error: 'Solicitud inválida' });
     const org = request.principal!.organization_id;
-    const conversation = await pool.query(`SELECT c.id,c.kind,c.status,c.assigned_user_id,contact.phone_number AS contact_phone,c.external_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
+    const conversation = await pool.query(`SELECT c.id,c.contact_id,c.kind,c.status,c.assigned_user_id,contact.phone_number AS contact_phone,c.external_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
       a.display_name AS channel_name,a.phone_number AS channel_phone,a.connection_type
       FROM conversations c JOIN channel_accounts a ON a.id=c.channel_account_id AND a.organization_id=c.organization_id
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
