@@ -4,6 +4,7 @@ import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
 import { Channels } from './Channels.js';
 import { Contacts } from './Contacts.js';
+import { Campaigns } from './Campaigns.js';
 import type { ContactsView } from './Contacts.js';
 import { Platform } from './Platform.js';
 import { AcceptInvitation } from './AcceptInvitation.js';
@@ -21,13 +22,14 @@ function readInvitation(): string | null {
   return typeof window === 'undefined' ? null : new URLSearchParams(window.location.hash.slice(1)).get('invite');
 }
 
-type View = 'inbox' | 'contacts' | 'channels';
+type View = 'inbox' | 'contacts' | 'campaigns' | 'channels';
 
 function OperatorWorkspace({ token, view }: { token: string; view: View }) {
   const [contactsView, setContactsView] = useState<ContactsView>('database');
   return <>
     <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} visible={view === 'inbox'} /></div>
     {view === 'contacts' && <div className="workspace-scroll"><Contacts token={token} view={contactsView} onView={setContactsView} /></div>}
+    {view === 'campaigns' && <div className="workspace-scroll"><Campaigns token={token} /></div>}
     {view === 'channels' && <Channels token={token} />}
   </>;
 }
@@ -43,6 +45,7 @@ export function Workspace({ token, name, role, error, onLogout }: {
         {isMaster ? <a href="#platform-title" aria-current="page"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1"/></svg>Empresas</a> : <>
           <button type="button" aria-current={view === 'inbox' ? 'page' : undefined} onClick={() => setView('inbox')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 13 7 5h10l4 8v6H3z"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>Bandeja</button>
           <button type="button" aria-current={view === 'contacts' ? 'page' : undefined} onClick={() => setView('contacts')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.2a3 3 0 0 1 0 5.6M17 13.5a5 5 0 0 1 3.5 5"/></svg>Contactos</button>
+          <button type="button" aria-current={view === 'campaigns' ? 'page' : undefined} onClick={() => setView('campaigns')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 10v5h4l9 4V5l-9 5H5Zm2 5 2 5m11-9h1m-1 4h1"/></svg>Campañas</button>
           <button type="button" aria-current={view === 'channels' ? 'page' : undefined} onClick={() => setView('channels')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4"/></svg>Canales</button>
         </>}
       </nav>

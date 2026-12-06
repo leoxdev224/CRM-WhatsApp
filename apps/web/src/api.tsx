@@ -4,7 +4,7 @@ export type Stage = { id: string; name: string; color: string; position: number;
 export type Contact = {
   id: string; display_name: string; phone_number: string | null; email: string | null; notes: string | null;
   source: 'whatsapp' | 'manual' | 'import'; marketing_opt_in: boolean; opt_in_at: string | null;
-  stage_id: string | null; created_at: string; last_message_at: string | null; tags: Tag[];
+  stage_id: string | null; created_at: string; last_message_at: string | null; tags: Tag[]; opted_out_at?: string | null;
 };
 
 /** Llama a la API con el token de sesión y devuelve el JSON, o lanza el mensaje de error del servidor. */

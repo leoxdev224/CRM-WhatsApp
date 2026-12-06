@@ -3,11 +3,11 @@ import type { WAMessage } from '@whiskeysockets/baileys';
 export type NormalizedMessage = {
   externalId: string; chatId: string; kind: 'individual' | 'group'; senderId: string | null;
   direction: 'incoming' | 'outgoing'; messageType: 'text' | 'image' | 'document' | 'audio' | 'video' | 'sticker' | 'location' | 'contact';
-  body: string | null; occurredAt: string; displayName: string | null;
+  body: string | null; occurredAt: string; displayName: string | null; alternateJid?: string;
 };
 
 export function normalizeMessage(message: WAMessage): NormalizedMessage | null {
-  const { id, remoteJid, fromMe, participant } = message.key;
+  const { id, remoteJid, remoteJidAlt, fromMe, participant } = message.key;
   if (!id || !remoteJid || typeof fromMe !== 'boolean') return null;
   const group = remoteJid.endsWith('@g.us');
   if (!group && !remoteJid.endsWith('@s.whatsapp.net') && !remoteJid.endsWith('@lid')) return null;
@@ -29,5 +29,6 @@ export function normalizeMessage(message: WAMessage): NormalizedMessage | null {
   const timestamp = Number(message.messageTimestamp);
   if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > 253402300799) return null;
   return { externalId: id, chatId: remoteJid, kind: group ? 'group' : 'individual', senderId: group ? participant ?? null : remoteJid,
-    direction: fromMe ? 'outgoing' : 'incoming', messageType, body, occurredAt: new Date(timestamp * 1000).toISOString(), displayName: fromMe ? null : message.pushName ?? null };
+    direction: fromMe ? 'outgoing' : 'incoming', messageType, body, occurredAt: new Date(timestamp * 1000).toISOString(), displayName: fromMe ? null : message.pushName ?? null,
+    ...(!fromMe && remoteJid.endsWith('@lid') && remoteJidAlt?.endsWith('@s.whatsapp.net') ? { alternateJid: remoteJidAlt } : {}) };
 }

@@ -3,8 +3,9 @@ import type { Pool } from 'pg';
 import { registerAuth } from './auth/routes.js';
 import { WhatsAppManager } from './whatsapp/manager.js';
 import { WhatsAppIngestion } from './whatsapp/ingestion.js';
+import { CampaignWorker } from './crm/campaign-worker.js';
 
-export function buildApp(pool: Pool) {
+export function buildApp(pool: Pool, runCampaigns = false) {
   const app = Fastify({ logger: true, logController: new Fastify.LogController({ disableRequestLogging: true }) });
 
   pool.on('error', () => {
@@ -27,8 +28,9 @@ export function buildApp(pool: Pool) {
   const reportError = (code: string) => app.log.error({ code }, 'Error en procesamiento de WhatsApp');
   const ingestion = new WhatsAppIngestion(pool, reportError);
   const whatsapp = new WhatsAppManager(pool, ingestion, reportError);
+  const campaigns = runCampaigns ? new CampaignWorker(pool, whatsapp, reportError) : null;
   registerAuth(app, pool, whatsapp);
-  app.addHook('onReady', async () => { ingestion.start(); });
+  app.addHook('onReady', async () => { ingestion.start(); campaigns?.start(); });
 
   app.get('/api/ready', async (request, reply) => {
     try {
@@ -40,6 +42,6 @@ export function buildApp(pool: Pool) {
     }
   });
 
-  app.addHook('onClose', async () => { await whatsapp.close(); await ingestion.stop(); await pool.end(); });
+  app.addHook('onClose', async () => { await campaigns?.stop(); await whatsapp.close(); await ingestion.stop(); await pool.end(); });
   return app;
 }

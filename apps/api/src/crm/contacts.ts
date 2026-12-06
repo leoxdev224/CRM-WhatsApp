@@ -49,7 +49,7 @@ function pgCode(error: unknown) { return (error as { code?: string; constraint?:
 const tagsJson = `COALESCE((SELECT json_agg(json_build_object('id',t.id,'name',t.name,'color',t.color) ORDER BY lower(t.name))
   FROM contact_tags ct JOIN tags t ON t.id=ct.tag_id AND t.organization_id=ct.organization_id
   WHERE ct.contact_id=c.id AND ct.organization_id=c.organization_id), '[]'::json)`;
-const contactColumns = `c.id,c.display_name,c.phone_number,c.email,c.notes,c.source,c.marketing_opt_in,c.opt_in_at,c.stage_id,c.created_at,
+const contactColumns = `c.id,c.display_name,c.phone_number,c.email,c.notes,c.source,c.marketing_opt_in,c.opt_in_at,c.opted_out_at,c.stage_id,c.created_at,
   ${tagsJson} AS tags,
   (SELECT max(conv.last_message_at) FROM conversations conv WHERE conv.contact_id=c.id AND conv.organization_id=c.organization_id) AS last_message_at`;
 
@@ -155,7 +155,8 @@ export function registerContactRoutes(app: FastifyInstance, pool: Pool, requireO
       const result = await pool.query(`UPDATE contacts c SET ${sets.join(',')} WHERE c.id=$1 AND c.organization_id=$2 RETURNING c.id`, values);
       return result.rowCount ? { id } : notFound(reply);
     } catch (error) {
-      const { code } = pgCode(error);
+      const { code, constraint } = pgCode(error);
+      if (constraint === 'contacts_campaign_consent_check') return reply.code(409).send({ error: 'Este contacto pidió la baja de campañas.' });
       if (code === '23505') return reply.code(409).send({ error: 'Ya existe un contacto con ese número.' });
       if (code === '23503') return reply.code(400).send({ error: 'Etapa inválida' });
       throw error;
