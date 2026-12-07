@@ -59,12 +59,15 @@ test('la bandeja muestra datos de una conversación y su último mensaje', () =>
 test('canales muestra cada línea una vez con su estado y opciones avanzadas', () => {
   const html = renderToStaticMarkup(<ChannelList settings={{ token: 'prueba', refresh() {} }} onPair={() => {}} channels={[
     { id: '1', phone_number: '+5491100000001', display_name: 'Ventas', connection_status: 'connected', connection_type: 'whatsapp_web' },
-    { id: '2', phone_number: '+5491100000002', display_name: 'Soporte', connection_status: 'disconnected', connection_type: 'whatsapp_web' },
+    { id: '2', phone_number: '+5491100000002', display_name: 'Soporte', connection_status: 'disconnected', connection_type: 'whatsapp_web',
+      proxy_ready: true, proxy_exit_ip: '203.0.113.21', proxy_country_code: 'AR' },
+    { id: '3', phone_number: '+5491100000003', display_name: 'Legado', connection_status: 'disconnected', connection_type: 'whatsapp_web' },
   ]} />);
   assert.equal(html.match(/Ventas/g)?.length, 1);
   assert.equal(html.match(/\+5491100000001/g)?.length, 1);
   assert.match(html, /Conectado/);
   assert.match(html, /Reconectar/);
+  assert.match(html, /Desvinculá la línea para configurar un proxy probado/);
   assert.match(html, /<summary>Configuración avanzada<\/summary>/);
   assert.match(renderToStaticMarkup(<Channels token="prueba" />), /WhatsApp de tu empresa/);
 });
@@ -80,7 +83,8 @@ test('Canales muestra la alerta de IP, QR vencido y nueva vinculación', () => {
   assert.match(html, /Necesita nuevo QR/);
   assert.match(html, /203[.]0[.]113[.]10.*203[.]0[.]113[.]20/);
   assert.match(html, /2026-12-06T20:30:00Z/);
-  assert.match(html, /Sticky de 120 min/);
+  assert.match(html, /Puerto sticky: 10001/);
+  assert.doesNotMatch(html, /<input|Quitar proxy|Probar y guardar/);
 });
 
 test('Mensajes rápidos está disponible para el operador y la máster', () => {

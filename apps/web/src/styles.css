@@ -237,6 +237,14 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .channel-pair-form label { flex: 1 1 200px; display: grid; gap: 5px; min-width: 0; color: var(--muted); font-weight: 650; font-size: .82rem; }
 .channel-pair-form input { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid #bfcac2; border-radius: 7px; font-size: .86rem; }
 .channel-pair-form .button-primary { min-height: 42px; }
+.channel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.channel-actions p { flex-basis: 100%; margin: 0; }
+.channel-steps { display: flex; gap: 8px; margin: 0 0 18px; padding: 0; list-style: none; }
+.channel-steps li { flex: 1; padding: 6px 8px; border-bottom: 2px solid var(--line); color: var(--muted); font-size: .82rem; }
+.channel-steps li[aria-current='step'] { border-color: #17624c; color: #17624c; font-weight: 700; }
+.channel-proxy-step > label:first-child { flex-basis: 100%; }
+.channel-step-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.channel-proxy-result { padding: 8px 10px; margin: 0 0 12px; border: 1px solid #d5e6da; border-radius: 7px; background: #f1f8f3; }
 .channel-pair-note, .channel-pair-success p { color: var(--muted); font-size: .84rem; }
 .channel-pair-note { margin: 12px 0 0; }
 .channel-pair-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 200px); gap: 15px; align-items: center; }

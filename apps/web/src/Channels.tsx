@@ -10,6 +10,9 @@ type Channel = {
   proxy_label?: string | null;
   proxy_exit_ip?: string | null;
   proxy_sticky_port?: number | null;
+  proxy_country_code?: string | null;
+  proxy_ready?: boolean;
+  linked_account?: boolean;
   proxy_previous_ip?: string | null;
   proxy_changed_ip?: string | null;
   proxy_ip_changed_at?: string | null;
@@ -17,8 +20,10 @@ type Channel = {
   last_error?: string | null;
   next_retry_at?: number | null;
 };
-type Line = { id: string; name: string };
-type Connection = { status: string; qr: string | null; nextRetryAt?: number | null; lastError?: string | null };
+type ProxyProof = { exitIp: string; countryCode?: string; sharedIp?: boolean };
+type Line = { id: string; name: string; proxy?: ProxyProof; linked?: boolean; resume?: boolean; port?: number };
+type Connection = { status: string; qr: string | null; exitIp?: string | null; countryCode?: string; nextRetryAt?: number | null; lastError?: string | null };
+const regions = new Intl.DisplayNames(['es-AR'], { type: 'region' });
 
 const statusLabels: Record<string, string> = {
   connected: 'Conectado', disconnected: 'Desconectado', revoked: 'Desvinculado',
@@ -31,61 +36,60 @@ function PhoneIcon() {
   return <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="6.5" y="2.75" width="11" height="18.5" rx="2.5"/><path d="M10 5.75h4m-3 12.5h2"/></svg>;
 }
 
-function AdvancedSettings({ channel, token, refresh }: { channel: Channel; token: string; refresh: () => void }) {
-  const [proxy, setProxy] = useState('');
-  const [stickyPort, setStickyPort] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
-
-  async function change(path: 'proxy' | 'disconnect', value: string | null) {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const headers = { Authorization: `Bearer ${token}` };
-      const options = path === 'proxy'
-        ? { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ proxyUrl: value, stickyPort: value && stickyPort ? Number(stickyPort) : undefined }) }
-        : { method: 'POST', headers };
-      const response = await fetch(`/api/channels/${channel.id}/${path}`, options);
-      const data = response.status === 204 ? {} : await response.json().catch(() => ({})) as { error?: string };
-      if (!response.ok) throw new Error(data.error || 'No se pudo guardar el cambio.');
-      if (path === 'proxy') {
-        setProxy('');
-        setStickyPort('');
-      }
-      const localOnly = path === 'disconnect' && response.headers.get('X-WhatsApp-Unlink') !== 'remote-requested';
-      const text = path === 'disconnect'
-        ? localOnly ? 'Desvinculado del CRM. Si todavía aparece en WhatsApp, quitá la sesión desde Dispositivos vinculados en tu teléfono.' : 'WhatsApp desvinculado.'
-        : value ? 'Proxy guardado.' : 'Proxy quitado.';
-      setMessage({ text });
-      refresh();
-    } catch (error) {
-      setMessage({ text: error instanceof Error ? error.message : 'No se pudo guardar el cambio.', error: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function AdvancedSettings({ channel }: { channel: Channel }) {
   return <details className="channel-advanced">
     <summary>Configuración avanzada</summary>
     <div className="channel-advanced-content">
-      <p>{channel.proxy_label ? <>Proxy: {channel.proxy_label} · IP de salida: {channel.proxy_exit_ip ?? 'sin verificar'}</> : 'Sin proxy configurado.'}
-        {!!channel.proxy_sticky_port && <> · Sticky de 120 min</>}
-        {!!channel.reconnects && <> · Reconexiones: {channel.reconnects}</>}
-        {channel.last_error === 'proxy_unavailable' && <> · Proxy sin respuesta</>}
-        {channel.next_retry_at && <> · Próximo intento: {new Date(channel.next_retry_at).toLocaleTimeString('es-AR')}</>}
-      </p>
-      <form className="channel-form" onSubmit={(event) => { event.preventDefault(); if (proxy.trim() && !busy) void change('proxy', proxy.trim()); }}>
-        <label>Proxy de la línea<input type="password" autoComplete="off" placeholder="socks5://usuario:clave@host:puerto" maxLength={500} value={proxy} onChange={(event) => setProxy(event.target.value)} /></label>
-        <label>Puerto sticky de DataImpulse (opcional)<input
-          type="number" min={10000} max={20000} step={1} placeholder={String(channel.proxy_sticky_port ?? 10001)}
-          value={stickyPort} onChange={(event) => setStickyPort(event.target.value)} /></label>
-        <button type="submit" className="channel-secondary" disabled={busy || !proxy.trim()}>Probar y guardar</button>
-        {channel.proxy_label && <button type="button" className="channel-secondary" disabled={busy} onClick={() => { if (window.confirm('¿Quitar el proxy? Esta línea volverá a usar la IP del servidor.')) void change('proxy', null); }}>Quitar proxy</button>}
-      </form>
-      {channel.connection_status !== 'revoked' && <button type="button" className="channel-danger" disabled={busy} onClick={() => { if (window.confirm(`¿Desvincular ${channel.display_name} de este CRM? Los chats guardados se conservan.`)) void change('disconnect', null); }}>Desvincular WhatsApp</button>}
-      {message && <p className={message.error ? 'channel-error' : ''} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+      {channel.proxy_label ? <>
+        <p>Proxy: {channel.proxy_label}</p>
+        <p>Puerto sticky: {channel.proxy_sticky_port ?? 'Sin configurar'}</p>
+        <p>IP actual: {channel.proxy_exit_ip ?? 'Sin verificar'}{channel.proxy_country_code && <> · {regions.of(channel.proxy_country_code)}</>}</p>
+      </> : <p>Sin proxy configurado.</p>}
+      {!!channel.reconnects && <p>Reconexiones: {channel.reconnects}</p>}
+      {channel.last_error === 'proxy_unavailable' && <p className="channel-error">El proxy no responde.</p>}
+      {channel.next_retry_at && <p>Próximo intento: {new Date(channel.next_retry_at).toLocaleTimeString('es-AR')}</p>}
     </div>
   </details>;
+}
+
+function ChannelActions({ channel, onPair, token, refresh }: {
+  channel: Channel; onPair: (line: Line) => void; token: string; refresh: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
+  const status = channel.connection_status;
+  const linked = channel.linked_account ?? Boolean(channel.phone_number);
+  const proxy = channel.proxy_ready && channel.proxy_exit_ip
+    ? { exitIp: channel.proxy_exit_ip, countryCode: channel.proxy_country_code ?? undefined } : undefined;
+  const resume = ['starting', 'qr'].includes(status);
+
+  async function unlink() {
+    if (!window.confirm(`¿Desvincular ${channel.display_name} del CRM? Los chats guardados se conservan.`)) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const response = await fetch(`/api/channels/${channel.id}/disconnect`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'No se pudo desvincular la línea.');
+      setFeedback({
+        text: response.headers.get('X-WhatsApp-Unlink') === 'remote-requested'
+          ? 'WhatsApp desvinculado.'
+          : 'Desvinculado del CRM. Si la sesión sigue en WhatsApp, quitála desde Dispositivos vinculados en tu teléfono.',
+      });
+      refresh();
+    } catch (failure) {
+      setFeedback({ text: failure instanceof Error ? failure.message : 'No se pudo desvincular la línea.', error: true });
+    } finally { setBusy(false); }
+  }
+
+  return <div className="channel-card-actions channel-actions">
+    {status !== 'connected' && (!linked || proxy) && <button type="button" className="channel-secondary" disabled={busy}
+      onClick={() => onPair({ id: channel.id, name: channel.display_name, proxy, linked, resume, port: channel.proxy_sticky_port ?? undefined })}>
+      {resume ? 'Ver QR' : linked && !['needs_new_qr', 'qr_expired'].includes(status) ? 'Reconectar' : 'Vincular por QR'}
+    </button>}
+    {(status !== 'revoked' || linked) && <button type="button" className="channel-danger" disabled={busy} onClick={() => void unlink()}>Desvincular WhatsApp</button>}
+    {linked && !proxy && status !== 'connected' && <p className="channel-error">Desvinculá la línea para configurar un proxy probado y volver a vincularla.</p>}
+    {feedback && <p className={feedback.error ? 'channel-error' : ''} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
+  </div>;
 }
 
 export function ChannelList({ channels, onPair, settings }: {
@@ -108,10 +112,8 @@ export function ChannelList({ channels, onPair, settings }: {
           Cambió la IP del proxy de <strong>{channel.proxy_previous_ip}</strong> a <strong>{channel.proxy_changed_ip}</strong>
           {' · '}<time dateTime={channel.proxy_ip_changed_at}>{new Date(channel.proxy_ip_changed_at).toLocaleString('es-AR')}</time>
         </p>}
-        {status !== 'connected' && <div className="channel-card-actions">
-          <button type="button" className="channel-secondary" onClick={() => onPair({ id: channel.id, name: channel.display_name })}>{channel.phone_number && !['needs_new_qr', 'qr_expired'].includes(status) ? 'Reconectar' : 'Vincular por QR'}</button>
-        </div>}
-        <AdvancedSettings channel={channel} {...settings} />
+        <ChannelActions channel={channel} onPair={onPair} {...settings} />
+        <AdvancedSettings channel={channel} />
       </>}
     </li>;
   })}</ul>;
@@ -120,9 +122,13 @@ export function ChannelList({ channels, onPair, settings }: {
 function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Line | null; token: string; close: () => void; refresh: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [line, setLine] = useState(initialLine);
-  const [name, setName] = useState('');
+  const [step, setStep] = useState(initialLine?.proxy ? 3 : initialLine ? 2 : 1);
+  const [name, setName] = useState(initialLine?.name ?? '');
+  const [proxyUrl, setProxyUrl] = useState('');
+  const [port, setPort] = useState(initialLine?.port?.toString() ?? '');
+  const [proof, setProof] = useState(initialLine?.proxy);
   const [busy, setBusy] = useState(false);
-  const [pollId, setPollId] = useState<string | null>(null);
+  const [pollId, setPollId] = useState(initialLine?.resume && initialLine.proxy ? initialLine.id : null);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState('');
 
@@ -144,7 +150,8 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
         if (controller.signal.aborted) return;
         setError('');
         setConnection(data);
-        if (['connected', 'duplicate', 'duplicate_cleanup_failed', 'qr_expired', 'needs_new_qr'].includes(data.status) || (data.status === 'disconnected' && !data.nextRetryAt)) {
+        if (['connected', 'duplicate', 'duplicate_cleanup_failed', 'qr_expired', 'needs_new_qr'].includes(data.status) ||
+            (data.status === 'disconnected' && !data.nextRetryAt)) {
           setPollId(null);
           refresh();
           return;
@@ -159,38 +166,49 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
     return () => { controller.abort(); clearTimeout(timer); };
   }, [pollId, refresh, token]);
 
-  async function start(event: FormEvent) {
+  async function testProxy(event: FormEvent) {
     event.preventDefault();
-    if (busy || (!line && !name.trim())) return;
+    if (busy || !proxyUrl.trim() || !port) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(line ? `/api/channels/${line.id}/proxy` : '/api/channels', {
+        method: line ? 'PUT' : 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: name.trim(), proxyUrl: proxyUrl.trim(), stickyPort: Number(port) }),
+      });
+      const data = await response.json().catch(() => ({})) as { id?: string; proxy?: ProxyProof; error?: string };
+      if (!response.ok || !data.proxy) throw new Error(data.error || 'No se pudo probar el proxy.');
+      if (!line && !data.id) throw new Error('No se pudo crear la línea.');
+      setLine({ id: line?.id ?? data.id!, name: name.trim(), port: Number(port), proxy: data.proxy });
+      setProof(data.proxy);
+      setProxyUrl('');
+      setStep(3);
+      refresh();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'No se pudo probar el proxy.');
+    } finally { setBusy(false); }
+  }
+
+  async function start() {
+    if (!line || !proof || busy) return;
     setBusy(true);
     setError('');
     setConnection(null);
-    const headers = { Authorization: `Bearer ${token}` };
     try {
-      let currentLine = line;
-      if (!currentLine) {
-        const displayName = name.trim();
-        const response = await fetch('/api/channels', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName }) });
-        if (!response.ok) throw new Error('No se pudo crear la línea. Intentá nuevamente.');
-        const { id } = await response.json() as { id: string };
-        currentLine = { id, name: displayName };
-        setLine(currentLine);
-        refresh();
-      }
-      const response = await fetch(`/api/channels/${currentLine.id}/connect`, { method: 'POST', headers });
-      if (!response.ok) throw new Error('No se pudo iniciar la conexión. Intentá nuevamente.');
-      setPollId(currentLine.id);
+      const response = await fetch(`/api/channels/${line.id}/connect`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'No se pudo iniciar la conexión.');
+      setPollId(line.id);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'No se pudo iniciar la conexión.');
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   }
 
   const connected = connection?.status === 'connected';
   const scanning = Boolean(pollId);
   const qr = scanning ? connection?.qr : null;
-  return <dialog ref={dialog} className="channel-dialog" aria-labelledby="pair-title" onCancel={(event) => { event.preventDefault(); if (!busy) close(); }}>
+  const country = connection?.countryCode ?? proof?.countryCode;
+  return <dialog ref={dialog} className="channel-dialog" aria-labelledby="pair-title" onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <header className="channel-dialog-header">
       <span className="channel-icon" data-online={connected}><PhoneIcon /></span>
       <div><h2 id="pair-title">{connected ? 'WhatsApp vinculado' : 'Vincular WhatsApp'}</h2>{line && <p>{line.name}</p>}</div>
@@ -200,25 +218,56 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
       <p role="status">La línea ya está conectada. Los mensajes nuevos aparecerán en la bandeja de tu empresa.</p>
       <button type="button" className="button-primary" onClick={close}>Listo</button>
     </div> : <>
-      {scanning ? <div className="channel-pair-grid">
-        <div><h3>Escaneá el código desde tu teléfono</h3><ol>
-          <li>Abrí WhatsApp o WhatsApp Business.</li>
-          <li>Entrá a <strong>Dispositivos vinculados</strong>.</li>
-          <li>Tocá <strong>Vincular un dispositivo</strong> y escaneá el QR.</li>
-        </ol></div>
-        <div className="channel-qr">{qr ? <img src={qr} alt="Código QR para vincular WhatsApp" /> : <p role="status">{connection?.nextRetryAt ? 'Reintentando la conexión…' : 'Preparando código QR…'}</p>}</div>
-      </div> : <form className="channel-pair-form" onSubmit={start}>
-        {!line && <label>Nombre de la línea<input required maxLength={100} placeholder="Ej. Ventas o Atención al cliente" value={name} onChange={(event) => setName(event.target.value)} /></label>}
-        <button type="submit" className="button-primary" disabled={busy || (!line && !name.trim())}>{busy ? 'Preparando…' : connection || error ? 'Reintentar' : 'Generar QR'}</button>
+      <ol className="channel-steps" aria-label="Pasos de vinculación">
+        {['Nombre', 'Proxy', 'Código QR'].map((label, index) => <li key={label} aria-current={step === index + 1 ? 'step' : undefined}>{label}</li>)}
+      </ol>
+      {step === 1 && <form className="channel-pair-form" onSubmit={event => {
+        event.preventDefault();
+        if (name.trim()) { setError(''); setStep(2); }
+      }}>
+        <label>Nombre de la línea<input required maxLength={100} placeholder="Ej. Ventas" value={name} onChange={event => setName(event.target.value)} /></label>
+        <button type="submit" className="button-primary" disabled={!name.trim()}>Continuar</button>
       </form>}
+      {step === 2 && <form className="channel-pair-form channel-proxy-step" onSubmit={testProxy}>
+        <label>Proxy SOCKS5 de DataImpulse<input type="password" autoComplete="off" required maxLength={500}
+          placeholder="socks5://usuario:clave@gw.dataimpulse.com:824" value={proxyUrl} onChange={event => setProxyUrl(event.target.value)} /></label>
+        <label>Puerto sticky<input type="number" required min={10000} max={20000} step={1}
+          value={port} onChange={event => setPort(event.target.value)} /></label>
+        <div className="channel-step-actions">
+          {!line && <button type="button" className="channel-secondary" disabled={busy} onClick={() => { setStep(1); setError(''); }}>Volver</button>}
+          <button type="submit" className="button-primary" disabled={busy || !proxyUrl.trim() || !port}>{busy ? 'Probando…' : 'Probar proxy'}</button>
+        </div>
+      </form>}
+      {step === 3 && proof && <>
+        <p className="channel-proxy-result" role="status">
+          {busy || scanning ? 'Conectando por IP ' : 'IP de salida: '}<strong>{connection?.exitIp ?? proof.exitIp}</strong>
+          {country && <> · {regions.of(country)}</>}
+        </p>
+        {proof.sharedIp && <p className="channel-ip-alert" role="alert">La IP probada coincide con la de otra línea. Podés probar otro puerto sticky.</p>}
+        {scanning ? <div className="channel-pair-grid">
+          <div><h3>Escaneá el código desde tu teléfono</h3><ol>
+            <li>Abrí WhatsApp o WhatsApp Business.</li>
+            <li>Entrá a <strong>Dispositivos vinculados</strong>.</li>
+            <li>Tocá <strong>Vincular un dispositivo</strong> y escaneá el QR.</li>
+          </ol></div>
+          <div className="channel-qr">{qr ? <img src={qr} alt="Código QR para vincular WhatsApp" /> : <p role="status">{connection?.nextRetryAt ? 'Reintentando la conexión…' : 'Preparando código QR…'}</p>}</div>
+        </div> : <div className="channel-step-actions">
+          {!line?.linked && <button type="button" className="channel-secondary" disabled={busy} onClick={() => {
+            setProof(undefined);
+            setError('');
+            setStep(2);
+          }}>Cambiar proxy</button>}
+          <button type="button" className="button-primary" disabled={busy} onClick={() => void start()}>
+            {busy ? 'Conectando…' : connection || error ? 'Reintentar' : 'Generar QR'}
+          </button>
+        </div>}
+      </>}
       {connection?.status === 'qr_expired' && <p className="channel-error" role="alert">QR vencido. Generá uno nuevo para vincular la línea.</p>}
       {connection?.status === 'needs_new_qr' && <p className="channel-error" role="alert">WhatsApp revocó la sesión. Generá un nuevo QR.</p>}
       {connection?.status === 'disconnected' && !scanning && <p className="channel-error" role="alert">La conexión se interrumpió. Podés generar otro QR.</p>}
-      {connection?.lastError === 'proxy_unavailable' && <p className="channel-error">La línea no puede conectarse a través del proxy. Revisá Configuración avanzada.</p>}
-      {connection?.status === 'duplicate' && <p className="channel-error" role="alert">Este número ya está vinculado a otra línea de tu empresa. Revisá Dispositivos vinculados en WhatsApp.</p>}
-      {connection?.status === 'duplicate_cleanup_failed' && <p className="channel-error" role="alert">Este número ya está vinculado. Revisá y desvinculá el dispositivo que se acaba de agregar desde WhatsApp antes de volver a intentar.</p>}
+      {connection?.status === 'duplicate' && <p className="channel-error" role="alert">Este número ya está vinculado a otra línea de tu empresa.</p>}
+      {connection?.status === 'duplicate_cleanup_failed' && <p className="channel-error" role="alert">Revisá y desvinculá el dispositivo desde WhatsApp antes de volver a intentar.</p>}
       {error && <p className="channel-error" role="alert">{error}</p>}
-      {!scanning && !line && <p className="channel-pair-note">La conexión usa WhatsApp Web mediante una integración no oficial. Podés empezar con un número de prueba.</p>}
     </>}
   </dialog>;
 }

@@ -6,14 +6,14 @@ import { createAuthStore } from './store.js';
 import { claimAccount } from './claim.js';
 import type { WhatsAppIngestion } from './ingestion.js';
 import type { WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
-import { checkExitIp, closeProxyAgents, createProxyAgents, dataImpulseStickyProxy, decryptProxy, proxyIpChangeAssignments } from './proxy.js';
+import { checkProxyLocation, closeProxyAgents, createProxyAgents, decryptProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from './proxy.js';
 import type { ProxyAgents } from './proxy.js';
 import { resolveWhatsAppWebVersion } from './version.js';
 
 type Entry = { socket?: WASocket; qr: string | null; qrAt: number; state: 'starting' | 'qr' | 'connected' | 'disconnected' | 'duplicate' | 'duplicate_cleanup_failed'; saving: Promise<void>; claiming?: Promise<void>; proxy?: ProxyAgents; qrTimer?: NodeJS.Timeout; proxyTimer?: NodeJS.Timeout; closeRecorded?: boolean };
 
 /** Estado de red de un canal que sobrevive entre reconexiones. Sin credenciales. */
-type Health = { exitIp: string | null; reconnects: number; attempt: number; lastError: string | null; lastConnectedAt: number | null; nextRetryAt: number | null; terminalState?: 'qr_expired' | 'needs_new_qr'; timer?: NodeJS.Timeout };
+type Health = { exitIp: string | null; countryCode?: string; reconnects: number; attempt: number; lastError: string | null; lastConnectedAt: number | null; nextRetryAt: number | null; terminalState?: 'qr_expired' | 'needs_new_qr'; timer?: NodeJS.Timeout };
 
 /** Cortes de red que justifican reintentar solos. Se excluyen cierre de sesión, sesión reemplazada y bloqueo. */
 const RETRYABLE = new Set<number>([DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.unavailableService]);
@@ -33,7 +33,7 @@ export class WhatsAppManager {
     private pool: Pool,
     private ingestion?: WhatsAppIngestion,
     private reportError: (code: string) => void = () => {},
-    private network: { makeSocket: typeof makeWASocket; resolveVersion: typeof resolveWhatsAppWebVersion; checkIp?: typeof checkExitIp } =
+    private network: { makeSocket: typeof makeWASocket; resolveVersion: typeof resolveWhatsAppWebVersion; checkLocation?: typeof checkProxyLocation } =
       { makeSocket: makeWASocket, resolveVersion: resolveWhatsAppWebVersion },
   ) {}
 
@@ -44,6 +44,7 @@ export class WhatsAppManager {
       state: entry?.state ?? health?.terminalState ?? 'disconnected',
       qr: entry && Date.now() - entry.qrAt < 60000 ? entry.qr : null,
       exitIp: health?.exitIp ?? null,
+      countryCode: health?.countryCode,
       reconnects: health?.reconnects ?? 0,
       lastError: health?.lastError ?? null,
       nextRetryAt: health?.nextRetryAt ?? null,
@@ -131,25 +132,34 @@ export class WhatsAppManager {
    * Carga el proxy del canal y verifica la IP de salida antes de conectar.
    * Falla cerrado: si el canal tiene proxy y no responde, no se conecta por la IP del servidor.
    */
-  private async prepareProxy(id: string, entry: Entry): Promise<ProxyAgents | undefined> {
+  private async prepareProxy(id: string, entry: Entry): Promise<ProxyAgents> {
     const health = this.healthOf(id);
-    const row = await this.pool.query<{ proxy_encrypted: string | null; proxy_exit_ip: string | null }>('SELECT proxy_encrypted, proxy_exit_ip FROM channel_accounts WHERE id=$1', [id]);
-    const { proxy_encrypted: encrypted, proxy_exit_ip: previousIp } = row.rows[0] ?? {};
-    if (!encrypted) { health.exitIp = null; return undefined; }
+    const row = await this.pool.query<{
+      proxy_encrypted: string | null; proxy_exit_ip: string | null; proxy_checked_at: Date | null;
+    }>('SELECT proxy_encrypted, proxy_exit_ip, proxy_checked_at FROM channel_accounts WHERE id=$1', [id]);
+    const verified = row.rows[0];
+    const encrypted = verified?.proxy_encrypted;
+    if (!encrypted || !verified.proxy_exit_ip || !verified.proxy_checked_at) {
+      health.lastError = 'proxy_required';
+      throw new Error('La línea requiere un proxy sticky probado.');
+    }
+    const previousIp = verified.proxy_exit_ip;
     let agents: ProxyAgents | undefined;
     try {
-      const config = decryptProxy(encrypted, id);
-      const assigned = createProxyAgents(dataImpulseStickyProxy(config) ?? config);
+      const config = dataImpulseStickyProxy(decryptProxy(encrypted, id));
+      if (!config) throw new Error('La línea requiere un proxy SOCKS5 sticky.');
+      const assigned = createProxyAgents(config);
       agents = assigned;
       const check = async () => {
-        const ip = await (this.network.checkIp ?? checkExitIp)(assigned);
+        const { exitIp: ip, countryCode } = await (this.network.checkLocation ?? checkProxyLocation)(assigned);
         if (this.entries.get(id) !== entry) return;
         const previous = health.exitIp ?? previousIp;
-        await this.pool.query(`UPDATE channel_accounts SET ${proxyIpChangeAssignments}
-          WHERE id=$1 AND proxy_encrypted=$3`, [id, ip, encrypted]);
+        await this.pool.query(`UPDATE channel_accounts SET ${proxyIpChangeAssignments}, proxy_country_code=$4
+          WHERE id=$1 AND proxy_encrypted=$3`, [id, ip, encrypted, countryCode]);
         if (previous && previous !== ip) this.reportError('whatsapp_proxy_ip_changed');
         health.exitIp = ip;
-        if (health.lastError === 'proxy_unavailable') health.lastError = null;
+        health.countryCode = countryCode;
+        if (health.lastError === 'proxy_unavailable' || health.lastError === 'proxy_required') health.lastError = null;
       };
       await check();
       if (this.entries.get(id) === entry) {
@@ -198,7 +208,8 @@ export class WhatsAppManager {
         await entry.socket?.end(undefined).catch(() => {});
         await entry.saving.catch(() => {});
         await closeProxyAgents(entry.proxy);
-      })().finally(() => {
+        await this.pool.query("UPDATE channel_accounts SET connection_status='disconnected' WHERE id=$1 AND connection_status='awaiting_qr'", [id]);
+      })().catch(() => this.reportError('whatsapp_disconnect_state_write_failed')).finally(() => {
         this.closingEntries.delete(id);
         if (!health.terminalState && this.health.get(id) === health) this.scheduleRetry(id);
       });
@@ -212,7 +223,7 @@ export class WhatsAppManager {
       if (this.entries.get(id) !== entry) { await closeProxyAgents(entry.proxy); return; }
       const auth = await createAuthStore(this.pool, id);
       linked = Boolean(auth.state.creds.me);
-      const version = await this.network.resolveVersion(entry.proxy?.dispatcher);
+      const version = await this.network.resolveVersion(entry.proxy.dispatcher);
       if (this.entries.get(id) !== entry) return;
       // Baileys puede incluir números o material de sesión en sus argumentos.
       // Se conserva el nivel y el canal sin reenviar el contenido ni bindings del proveedor.
@@ -224,7 +235,8 @@ export class WhatsAppManager {
         auth: auth.state, logger, syncFullHistory: false, qrTimeout: 60_000,
         ...(version ? { version } : {}),
         // Con proxy, los tres caminos de red salen por él: WebSocket, subida de media y fetch (media, app-state, historial).
-        ...(entry.proxy ? { agent: entry.proxy.agent, fetchAgent: entry.proxy.fetchAgent, options: { dispatcher: entry.proxy.dispatcher } as RequestInit } : {}),
+        agent: entry.proxy.agent, fetchAgent: entry.proxy.fetchAgent,
+        options: { dispatcher: entry.proxy.dispatcher } as RequestInit,
       });
       entry.socket = socket;
       const pending: Array<{ type: 'messages'; data: WAMessage[] } | { type: 'statuses'; data: WAMessageUpdate[] }> = [];

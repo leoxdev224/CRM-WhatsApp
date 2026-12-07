@@ -12,7 +12,7 @@ import { encryptProxy, parseProxyUrl } from '../src/whatsapp/proxy.js';
 const channel = '33333333-3333-4333-8333-333333333333';
 process.env.WHATSAPP_SESSION_KEY ??= 'ab'.repeat(32);
 
-function setup(t: TestContext, { linked = false, proxy = false } = {}) {
+function setup(t: TestContext, { linked = false, proxy = true, tested = true, unavailable = false } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const queries: { sql: string; params: unknown[] }[] = [];
   const events: EventEmitter[] = [];
@@ -23,20 +23,27 @@ function setup(t: TestContext, { linked = false, proxy = false } = {}) {
   const query = async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
-    if (sql.includes('SELECT proxy_encrypted')) return { rows: [{ proxy_encrypted: encrypted, proxy_exit_ip: '203.0.113.10' }] };
+    if (sql.includes('SELECT proxy_encrypted')) return { rows: [{ proxy_encrypted: encrypted, proxy_exit_ip: '203.0.113.10', proxy_checked_at: tested ? new Date() : null }] };
     return { rows: [], rowCount: 1 };
   };
   const client = { query, on() {}, release() {} };
   const pool = { connect: async () => client, query } as unknown as Pool;
   const makeSocket = ((config: Parameters<typeof makeWASocket>[0]) => {
+    assert.ok(config.agent, 'WebSocket por proxy');
+    assert.equal(config.fetchAgent, config.agent, 'Subida de medios por proxy');
+    assert.ok((config.options as { dispatcher?: unknown })?.dispatcher, 'Lecturas por proxy');
     const ev = new EventEmitter();
     events.push(ev);
     if (linked) config.auth.creds.me = { id: '5491100000000@s.whatsapp.net' };
     return { ev, user: { id: '5491100000000@s.whatsapp.net' }, end: async () => {} };
   }) as unknown as typeof makeWASocket;
   const manager = new WhatsAppManager(pool, undefined, (code) => errors.push(code), {
-    makeSocket, resolveVersion: async () => undefined,
-    checkIp: async () => { checks.push(ip); return ip; },
+    makeSocket, resolveVersion: async (dispatcher) => { assert.ok(dispatcher, 'Versión de WhatsApp por proxy'); return undefined; },
+    checkLocation: async () => {
+      checks.push(ip);
+      if (unavailable) throw new Error('Proxy caído');
+      return { exitIp: ip, countryCode: 'AR' };
+    },
   });
   t.after(() => manager.close());
   return { manager, queries, events, checks, errors, setIp(value: string) { ip = value; } };
@@ -99,4 +106,33 @@ test('un cambio de IP queda registrado sin interrumpir un socket conectado', asy
   assert.equal(manager.get(channel).exitIp, '203.0.113.20');
   assert.deepEqual(errors, ['whatsapp_proxy_ip_changed']);
   assert.ok(queries.some(({ sql, params }) => sql.includes('proxy_ip_changed_at') && params[1] === '203.0.113.20'));
+});
+
+test('un proxy ausente o nunca probado no puede armar el socket ni generar QR', async (t) => {
+  for (const options of [{ proxy: false }, { tested: false }]) {
+    await t.test(options.proxy === false ? 'sin proxy' : 'proxy sin prueba', async (subtest) => {
+      const { manager, events, checks } = setup(subtest, options);
+      await assert.rejects(manager.start(channel), /proxy sticky probado/);
+      assert.equal(events.length, 0);
+      assert.equal(checks.length, 0);
+      assert.equal(manager.get(channel).qr, null);
+      assert.equal(manager.get(channel).lastError, 'proxy_required');
+    });
+  }
+});
+
+test('si el proxy probado deja de responder, WhatsApp no intenta una conexión directa', async (t) => {
+  const { manager, events, checks } = setup(t, { unavailable: true });
+  await assert.rejects(manager.start(channel), /Proxy caído/);
+  assert.equal(checks.length, 1);
+  assert.equal(events.length, 0);
+  assert.equal(manager.get(channel).qr, null);
+  assert.equal(manager.get(channel).lastError, 'proxy_unavailable');
+});
+
+test('un sticky anterior probado por IP completa el país en la nueva verificación', async (t) => {
+  const { manager, queries } = setup(t);
+  await manager.start(channel);
+  assert.equal(manager.get(channel).countryCode, 'AR');
+  assert.ok(queries.some(({ sql, params }) => sql.includes('proxy_country_code') && params[3] === 'AR'));
 });
