@@ -28,14 +28,14 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
   });
   await pool.query('INSERT INTO organizations (id,name,slug) VALUES ($1,$1::uuid::text,$1::uuid::text),($2,$2::uuid::text,$2::uuid::text)', [org, other]);
   await pool.query("INSERT INTO users (id,organization_id,email,display_name,role) VALUES ($1,$2,$3,'Operador','operator')", [user, org, `${user}@example.test`]);
-  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',false)", [createHash('sha256').update(token).digest('hex'), user]);
+  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')", [createHash('sha256').update(token).digest('hex'), user]);
   await pool.query("INSERT INTO channel_accounts (id,organization_id,display_name,phone_number,connection_type) VALUES ($1,$3,'Línea A','+5491100012222','whatsapp_web'),($2,$4,'Línea B','+5491100013333','whatsapp_web')", [channel, foreignChannel, org, other]);
   await pool.query("INSERT INTO contacts(id,organization_id,display_name) VALUES ($1,$2,'Cliente')", [contact, org]);
   await pool.query("INSERT INTO conversations(id,organization_id,channel_account_id,contact_id,external_id) VALUES ($1,$2,$3,$4,'1234567@s.whatsapp.net')", [conv, org, channel, contact]);
   await pool.query("INSERT INTO conversations(id,organization_id,channel_account_id,kind,external_id) VALUES ($1,$2,$3,'group','privado@g.us')", [foreignConv, other, foreignChannel]);
   const secondUser = randomUUID(), secondToken = randomBytes(32).toString('hex');
   await pool.query("INSERT INTO users (id,organization_id,email,display_name,role) VALUES ($1,$2,$3,'Segundo','operator')", [secondUser, org, `${secondUser}@example.test`]);
-  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',false)", [createHash('sha256').update(secondToken).digest('hex'), secondUser]);
+  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')", [createHash('sha256').update(secondToken).digest('hex'), secondUser]);
   const secondHeaders = { authorization: `Bearer ${secondToken}` };
   const headers = { authorization: `Bearer ${token}` };
   const manage = `/api/conversations/${conv}`;

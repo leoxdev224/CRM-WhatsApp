@@ -11,6 +11,10 @@ CRM-013 añade pruebas de integración repetibles en `apps/api/test/auth-validat
 
 La prueba de bloqueo mueve el reloj almacenado en PostgreSQL para evitar esperar quince minutos; no simula el paso real de ese tiempo. Las pruebas se ejecutan sin WhatsApp real y no certifican funciones que aún no existen.
 
+## Columnas históricas de autenticación
+
+Desde la migración `014_password_only.sql`, tanto Máster como operador ingresan con correo y contraseña. Las columnas `users.mfa_required`, `users.mfa_secret_encrypted`, `users.mfa_last_counter` y `auth_sessions.mfa_verified` quedaron sin uso en la aplicación. Se conservan para mantener el historial de migraciones. El rol de ejecución de la API no puede escribir en esas columnas.
+
 ## Revisión previa a producción
 
 - **HTTPS:** la plantilla `deploy/nginx.conf.example` aún no equivale a un entorno publicado. Antes de usar datos reales, instalar certificados válidos, verificar redirección HTTP→HTTPS, renovación y acceso a frontend y API por el mismo origen; impedir el acceso público directo a la API y PostgreSQL. Consultar `docs/security-operations.md`.
