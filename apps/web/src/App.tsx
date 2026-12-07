@@ -4,7 +4,6 @@ import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
 import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
-import { AcceptInvitation } from './AcceptInvitation.js';
 import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
@@ -13,10 +12,6 @@ function sessionStorageOrNull(): Storage | null {
 
 function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
-}
-
-function readInvitation(): string | null {
-  return typeof window === 'undefined' ? null : new URLSearchParams(window.location.hash.slice(1)).get('invite');
 }
 
 function OperatorWorkspace({ token, view }: { token: string; view: 'inbox' | 'channels' }) {
@@ -60,27 +55,18 @@ export function App() {
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(hasSavedSession);
   const [restoreError, setRestoreError] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
-  const [invitation, setInvitation] = useState(readInvitation);
-
   useEffect(() => {
-    if (invitation !== null) window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }, [invitation]);
-  useEffect(() => {
-    function acceptLink() {
-      const next = readInvitation();
-      if (next !== null) setInvitation(next);
+    if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-    window.addEventListener('hashchange', acceptLink);
-    return () => window.removeEventListener('hashchange', acceptLink);
   }, []);
 
   useEffect(() => {
-    if (!restoring || invitation !== null) return;
+    if (!restoring) return;
     const storage = sessionStorageOrNull();
     if (!storage) { setRestoring(false); return; }
     let cancelled = false;
@@ -90,7 +76,7 @@ export function App() {
       setRestoring(false);
     }).catch(() => { if (!cancelled) { setRestoreError(true); setRestoring(false); } });
     return () => { cancelled = true; };
-  }, [restoring, restoreAttempt, invitation]);
+  }, [restoring, restoreAttempt]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
@@ -112,7 +98,6 @@ export function App() {
       setName(data.user.displayName);
       setRole(data.user.role);
       setPassword('');
-      setNotice('');
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo conectar.'); }
     finally { setBusy(false); }
   }
@@ -128,20 +113,6 @@ export function App() {
     } catch { setError('No se pudo cerrar la sesión. Intentá nuevamente.'); }
   }
 
-  if (invitation !== null) return <AcceptInvitation key={invitation} token={invitation} onCancel={() => setInvitation(null)} onComplete={() => {
-    try {
-      const storage = sessionStorageOrNull();
-      const previous = token ?? storage?.getItem(sessionKey);
-      storage?.removeItem(sessionKey);
-      if (previous) void fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${previous}` } }).catch(() => {});
-    } catch { /* La cuenta ya está activada. */ }
-    setToken(null);
-    setRole('');
-    setName('');
-    setRestoring(false);
-    setInvitation(null);
-    setNotice('Cuenta activada. Ingresá con tu correo y contraseña.');
-  }} />;
   if (token) return <Workspace token={token} name={name} role={role} onLogout={() => void logout()} error={error} />;
 
   return <main className="login-page"><div className="login-card"><div className="login-brand"><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5h14v10H11l-4.5 3v-3H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span><span>CRM WhatsApp</span></div>
@@ -152,7 +123,6 @@ export function App() {
           <button type="submit" className="button-primary" disabled={busy}>{busy ? 'Ingresando…' : 'Ingresar'}</button>
         </form>
       </>}
-      {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="global-error">{error}</p>}
       </div><p className="login-footer">Tu espacio para atender conversaciones</p></main>;
 }

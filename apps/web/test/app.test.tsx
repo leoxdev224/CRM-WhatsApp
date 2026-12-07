@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App, Workspace } from '../src/App.js';
 import { Channels, ChannelList } from '../src/Channels.js';
-import { InvitationForm } from '../src/AcceptInvitation.js';
+import { CreateOperatorForm } from '../src/Platform.js';
 import { ConversationList } from '../src/Inbox.js';
 import { MessageList } from '../src/Chat.js';
 
@@ -26,14 +26,15 @@ test('la navegación presenta Empresas a la máster y Canales al operador', () =
   assert.doesNotMatch(operator, /Crear empresa/);
 });
 
-test('la invitación permite activar la cuenta con nombre y contraseña', () => {
-  const html = renderToStaticMarkup(<InvitationForm details={{
-    organization: 'CityWin', email: 'operador@example.test',
-  }} busy={false} onSubmit={() => {}} />);
-  assert.match(html, /CityWin/);
-  assert.match(html, /operador@example.test/);
-  assert.doesNotMatch(html, /one-time-code/);
-  assert.match(html, /Contraseña/);
+test('el panel máster ofrece alta directa con generación y copia de contraseña', () => {
+  const html = renderToStaticMarkup(<CreateOperatorForm busy={false} onSubmit={() => {}} />);
+  assert.match(html, /Nombre del operador/);
+  assert.match(html, /Correo del operador/);
+  assert.match(html, /minLength="8"/i);
+  assert.match(html, /Generar contraseña/);
+  assert.match(html, /Copiar contraseña/);
+  assert.match(html, /Crear operador/);
+  assert.doesNotMatch(html, /invitación/i);
 });
 
 test('el historial distingue mensajes y deja claro un envío incierto', () => {

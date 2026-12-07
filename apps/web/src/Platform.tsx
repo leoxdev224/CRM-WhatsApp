@@ -1,11 +1,51 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
 type Organization = { id: string; name: string; slug: string; status: string };
 type Operator = { id: string; email: string; display_name: string; status: 'active' | 'disabled' };
-type Invitation = { id: string; email: string; status: 'pending' | 'accepted' | 'expired' | 'revoked'; expires_at: string };
 const base = '/api/platform/organizations';
-const statuses = { pending: 'Pendiente', accepted: 'Aceptada', expired: 'Vencida', revoked: 'Revocada' };
+
+export function OperatorPassword({ label = 'Contraseña', disabled }: { label?: string; disabled: boolean }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [feedback, setFeedback] = useState('');
+  function generate() {
+    if (!input.current) return;
+    input.current.value = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    input.current.type = 'text';
+    setFeedback('Contraseña generada.');
+  }
+  async function copy() {
+    const field = input.current;
+    if (!field?.value) { setFeedback('Escribí o generá una contraseña.'); return; }
+    try {
+      await navigator.clipboard.writeText(field.value);
+      setFeedback('Contraseña copiada.');
+    } catch {
+      field.type = 'text';
+      field.focus();
+      field.select();
+      setFeedback('La contraseña está seleccionada. Copiala con el teclado.');
+    }
+  }
+  return <div className="platform-password">
+    <label>{label}<input ref={input} type="password" name="password" required minLength={8} maxLength={1024}
+      autoComplete="new-password" disabled={disabled} onInput={() => setFeedback('')} /></label>
+    <div className="platform-row-actions">
+      <button type="button" className="platform-action" disabled={disabled} onClick={generate}>Generar contraseña</button>
+      <button type="button" className="platform-action" disabled={disabled} onClick={() => void copy()}>Copiar contraseña</button>
+    </div>
+    {feedback && <small role="status">{feedback}</small>}
+  </div>;
+}
+
+export function CreateOperatorForm({ busy, onSubmit }: { busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+  return <form className="channel-form platform-operator-form" onSubmit={onSubmit}>
+    <label>Nombre del operador<input name="displayName" required maxLength={100} /></label>
+    <label>Correo del operador<input name="email" type="email" required maxLength={254} /></label>
+    <OperatorPassword disabled={busy} />
+    <button className="button-primary" disabled={busy}>Crear operador</button>
+  </form>;
+}
 
 async function request<Data>(token: string, url: string, init: RequestInit = {}): Promise<Data> {
   const response = await fetch(url, {
@@ -20,8 +60,9 @@ async function request<Data>(token: string, url: string, init: RequestInit = {})
 export function Platform({ token }: { token: string }) {
   const [organizations, setOrganizations] = useState<Organization[] | null>(null);
   const [selected, setSelected] = useState('');
-  const [team, setTeam] = useState<{ operators: Operator[]; invitations: Invitation[] } | null>(null);
-  const [link, setLink] = useState('');
+  const [team, setTeam] = useState<{ operators: Operator[] } | null>(null);
+  const [resetting, setResetting] = useState('');
+  const [formVersion, setFormVersion] = useState(0);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,17 +85,13 @@ export function Platform({ token }: { token: string }) {
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    const options = { signal: controller.signal };
-    void Promise.all([
-      request<{ operators: Operator[] }>(token, `${orgPath}/operators`, options),
-      request<{ invitations: Invitation[] }>(token, `${orgPath}/invitations`, options),
-    ]).then(([users, invitations]) => {
-      if (!controller.signal.aborted) setTeam({ ...users, ...invitations });
-    }).catch(failure => { if (!controller.signal.aborted) report(failure); });
+    void request<{ operators: Operator[] }>(token, `${orgPath}/operators`, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setTeam(data); })
+      .catch(failure => { if (!controller.signal.aborted) report(failure); });
     return () => controller.abort();
   }, [token, selected, orgPath, revision]);
 
-  function select(id: string) { setSelected(id); setTeam(null); setLink(''); setNotice(''); setError(''); }
+  function select(id: string) { setSelected(id); setTeam(null); setResetting(''); setNotice(''); setError(''); }
 
   async function mutate(action: () => Promise<void>) {
     setBusy(true); setError(''); setNotice('');
@@ -75,15 +112,23 @@ export function Platform({ token }: { token: string }) {
     });
   }
 
-  function invite(event: FormEvent<HTMLFormElement>) {
+  function createOperator(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = event.currentTarget;
-    const email = new FormData(form).get('email');
-    setLink('');
+    const payload = Object.fromEntries(new FormData(event.currentTarget));
     void mutate(async () => {
-      const issued = await request<{ token: string }>(token, `${orgPath}/invitations`, { method: 'POST', body: JSON.stringify({ email }) });
-      setLink(new URL(`/#invite=${encodeURIComponent(issued.token)}`, window.location.origin).href);
-      form.reset();
+      await request(token, `${orgPath}/operators`, { method: 'POST', body: JSON.stringify(payload) });
+      setFormVersion(version => version + 1);
+      setNotice('Operador activo. Ya puede iniciar sesión.');
+    });
+  }
+
+  function resetPassword(event: FormEvent<HTMLFormElement>, operator: Operator) {
+    event.preventDefault();
+    const password = new FormData(event.currentTarget).get('password');
+    void mutate(async () => {
+      await request(token, `${orgPath}/operators/${operator.id}/password`, { method: 'PUT', body: JSON.stringify({ password }) });
+      setResetting('');
+      setNotice('Contraseña restablecida. Se cerraron las sesiones del operador.');
     });
   }
 
@@ -128,18 +173,7 @@ export function Platform({ token }: { token: string }) {
         </label>
         {active && <button type="button" className="platform-action platform-action-danger" disabled={busy} onClick={() => removeCompany(active)}>Eliminar empresa</button>}
       </div>}
-      {active?.status === 'active' && <form className="channel-form" onSubmit={invite}>
-        <label>Correo del operador<input name="email" type="email" required maxLength={254} /></label>
-        <button className="button-primary" disabled={busy}>Generar invitación</button>
-      </form>}
-      {link && <div className="channel-form">
-        <label>Enlace de un solo uso, válido por 24 horas<input readOnly value={link} onFocus={event => event.currentTarget.select()} /></label>
-        <button type="button" className="button-primary" onClick={() => {
-          if (!navigator.clipboard) { setNotice('Seleccioná el enlace para copiarlo.'); return; }
-          void navigator.clipboard.writeText(link).then(() => setNotice('Enlace copiado.'))
-            .catch(() => setNotice('Seleccioná el enlace para copiarlo.'));
-        }}>Copiar enlace</button>
-      </div>}
+      {active?.status === 'active' && <CreateOperatorForm key={`${selected}-${formVersion}`} busy={busy} onSubmit={createOperator} />}
       {selected && !team && !error && <p role="status">Cargando equipo…</p>}
       {team && <>
         <h3>Operadores</h3>
@@ -147,24 +181,20 @@ export function Platform({ token }: { token: string }) {
           {team.operators.map(user => <li key={user.id}>
             <div><strong>{user.display_name}</strong><small>{user.email} · {user.status === 'active' ? 'Activo' : 'Desactivado'}</small></div>
             <div className="platform-row-actions">
+              <button type="button" className="platform-action" aria-expanded={resetting === user.id} disabled={busy}
+                onClick={() => setResetting(current => current === user.id ? '' : user.id)}>Restablecer contraseña</button>
               <button type="button" className="platform-action" disabled={busy} onClick={() => void mutate(async () => {
                 const status = user.status === 'active' ? 'disabled' : 'active';
                 await request(token, `${orgPath}/operators/${user.id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
                 setNotice(status === 'disabled' ? 'Cuenta desactivada.' : 'Cuenta reactivada.');
-              })}>{user.status === 'active' ? 'Desactivar' : 'Reactivar'}</button>
+              })}>{user.status === 'active' ? 'Desactivar' : 'Activar'}</button>
               {user.status === 'disabled' && <button type="button" className="platform-action platform-action-danger" aria-label={`Eliminar a ${user.display_name}`} disabled={busy} onClick={() => removeOperator(user)}>Eliminar</button>}
             </div>
-          </li>)}
-        </ul>}
-        <h3>Invitaciones</h3>
-        {team.invitations.length === 0 ? <p>Todavía no hay invitaciones.</p> : <ul className="platform-list">
-          {team.invitations.map(invitation => <li key={invitation.id}>
-            <div><strong>{invitation.email}</strong><small>{statuses[invitation.status]} · Vence {new Date(invitation.expires_at).toLocaleString()}</small></div>
-            {invitation.status === 'pending' && <button type="button" className="platform-action" disabled={busy}
-              onClick={() => void mutate(async () => {
-                await request(token, `${orgPath}/invitations/${invitation.id}/revoke`, { method: 'POST' });
-                setLink(''); setNotice('Invitación revocada.');
-              })}>Revocar</button>}
+            {resetting === user.id && <form className="platform-reset-form" onSubmit={event => resetPassword(event, user)}>
+              <OperatorPassword label="Nueva contraseña" disabled={busy} />
+              <button className="button-primary" disabled={busy}>Guardar contraseña</button>
+              <button type="button" className="platform-action" disabled={busy} onClick={() => setResetting('')}>Cancelar</button>
+            </form>}
           </li>)}
         </ul>}
       </>}

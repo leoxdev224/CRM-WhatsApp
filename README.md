@@ -70,7 +70,7 @@ Remove-Item Env:CRM_USER_PASSWORD
 Remove-Item Env:CRM_USER_EMAIL
 ```
 
-El comando devuelve el identificador de la cuenta máster. Ingresá con el correo y la contraseña que configuraste. En **Empresas**, creá una empresa o elegí CityWin y generá el enlace para que un operador active su cuenta y elija su contraseña.
+El comando devuelve el identificador de la cuenta máster. Ingresá con el correo y la contraseña que configuraste. En **Empresas**, creá una empresa o elegí CityWin y creá un operador con su correo y contraseña.
 
 El formulario conserva el token en el almacenamiento de la pestaña. El token vence a las ocho horas y el cierre de sesión lo revoca. La política de publicación y de recuperación de credenciales se describe en [Seguridad y operación](docs/security-operations.md).
 
@@ -86,7 +86,7 @@ Remove-Item Env:CRM_USER_EMAIL
 Remove-Item Env:CRM_AUDIT_ACTOR_ID
 ```
 
-El comando revoca las sesiones de la cuenta. Los operadores acceden a la bandeja y a los canales de su empresa. La cuenta máster accede a la administración de empresas e invitaciones.
+El comando revoca las sesiones de la cuenta. Los operadores acceden a la bandeja y a los canales de su empresa. La cuenta máster accede a la administración de empresas y operadores.
 
 ## Variables de entorno
 
