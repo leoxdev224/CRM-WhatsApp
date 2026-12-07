@@ -4,7 +4,7 @@ import type { FormEvent } from 'react';
 import { contactTitle, initials, messageDay, messageTime } from './chat-display.js';
 
 type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null };
-type ChatData = { current_user_id: string; conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; external_id: string; status: string; assigned_user_id: string | null; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
+type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; external_id: string; status: string; assigned_user_id: string | null; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
 const types: Record<string, string> = { image: 'Foto', video: 'Video', document: 'Documento', audio: 'Audio', sticker: 'Sticker', location: 'Ubicación', contact: 'Contacto', system: 'Mensaje del sistema' };
 const delivery: Record<number, string> = { 1: 'Pendiente', 2: 'Recibido por WhatsApp', 3: 'Entregado', 4: 'Leído', 5: 'Reproducido' };
 
@@ -114,9 +114,8 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
         </div>
         {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
         {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}>
-          {data.conversation.assigned_user_id !== data.current_user_id && <p className="composer-hint">Asignate la conversación desde Detalles para responder.</p>}
           <label className="sr-only" htmlFor="chat-reply">Tu respuesta</label>
-          <div><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" disabled={busy || uncertain || !text.trim() || data.conversation.assigned_user_id !== data.current_user_id}>{busy ? 'Enviando…' : 'Enviar'}</button></div>
+          <div><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" disabled={busy || uncertain || !text.trim()}>{busy ? 'Enviando…' : 'Enviar'}</button></div>
         </form> : <p className="chat-empty">Este canal de ejemplo no permite enviar mensajes.</p>}
       </>}
     </section>

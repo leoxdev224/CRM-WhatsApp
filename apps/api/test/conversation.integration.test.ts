@@ -6,11 +6,13 @@ import pg from 'pg';
 import { registerAuth } from '../src/auth/routes.js';
 import type { WhatsAppManager } from '../src/whatsapp/manager.js';
 
-test('historial y envío respetan organización, canal e idempotencia sin reintentar errores', async (t) => {
+test('operadores de la empresa responden con o sin asignación y los reintentos conservan la idempotencia', async (t) => {
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
   const app = Fastify();
   const org = randomUUID(), other = randomUUID(), user = randomUUID(), channel = randomUUID(), foreignChannel = randomUUID(), contact = randomUUID(), conv = randomUUID(), foreignConv = randomUUID();
   const token = randomBytes(32).toString('hex');
+  const master = randomUUID(), disabled = randomUUID(), outside = randomUUID();
+  const foreignToken = randomBytes(32).toString('hex');
   let sends = 0; let fail = false; let waitForSend: Promise<void> | null = null; let started: (() => void) | null = null;
   const whatsapp = { get: () => ({ state: 'connected' }), sendText: async (account: string, jid: string, text: string, id: string) => {
     assert.equal(account, channel); assert.equal(jid, '1234567@s.whatsapp.net'); assert.ok(text); assert.ok(id); sends++; started?.(); if (waitForSend) await waitForSend; if (fail) throw new Error('offline');
@@ -22,7 +24,7 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
     await pool.query('DELETE FROM conversations WHERE organization_id = ANY($1::uuid[])', [[org, other]]);
     await pool.query('DELETE FROM contacts WHERE organization_id = ANY($1::uuid[])', [[org, other]]);
     await pool.query('DELETE FROM channel_accounts WHERE organization_id = ANY($1::uuid[])', [[org, other]]);
-    await pool.query('DELETE FROM users WHERE organization_id = ANY($1::uuid[])', [[org, other]]);
+    await pool.query('DELETE FROM users WHERE organization_id = ANY($1::uuid[]) OR id=$2', [[org, other], master]);
     await pool.query('DELETE FROM organizations WHERE id = ANY($1::uuid[])', [[org, other]]);
     await pool.end();
   });
@@ -36,13 +38,34 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
   const secondUser = randomUUID(), secondToken = randomBytes(32).toString('hex');
   await pool.query("INSERT INTO users (id,organization_id,email,display_name,role) VALUES ($1,$2,$3,'Segundo','operator')", [secondUser, org, `${secondUser}@example.test`]);
   await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',false)", [createHash('sha256').update(secondToken).digest('hex'), secondUser]);
+  await pool.query(`INSERT INTO users(id,organization_id,email,display_name,role,status) VALUES
+    ($1,NULL,$1::uuid::text||'@example.test','Máster','platform_admin','active'),
+    ($2,$4,$2::uuid::text||'@example.test','Desactivado','operator','disabled'),
+    ($3,$5,$3::uuid::text||'@example.test','Operador externo','operator','active')`, [master, disabled, outside, org, other]);
+  await pool.query("INSERT INTO auth_sessions(token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')",
+    [createHash('sha256').update(foreignToken).digest('hex'), outside]);
   const secondHeaders = { authorization: `Bearer ${secondToken}` };
+  const foreignHeaders = { authorization: `Bearer ${foreignToken}` };
   const headers = { authorization: `Bearer ${token}` };
   const manage = `/api/conversations/${conv}`;
   assert.equal((await app.inject({ method: 'POST', url: `${manage}/notes`, headers, payload: { body: 'Nota interna' } })).statusCode, 201);
   assert.equal((await app.inject({ method: 'GET', url: `${manage}/notes`, headers })).json().notes[0].body, 'Nota interna');
   assert.equal((await app.inject({ method: 'POST', url: `/api/conversations/${foreignConv}/notes`, headers, payload: { body: 'No' } })).statusCode, 404);
-  assert.equal((await app.inject({ method: 'POST', url: `${manage}/messages`, headers, payload: { id: randomUUID(), text: 'Sin asignar' } })).statusCode, 409);
+  const options = (await app.inject({ url: '/api/inbox/options', headers })).json().operators as { id: string }[];
+  assert.deepEqual(options.map(option => option.id).sort(), [user, secondUser].sort());
+  for (const assignedUserId of [master, disabled, outside]) {
+    assert.equal((await app.inject({ method: 'PATCH', url: manage, headers, payload: { assignedUserId } })).statusCode, 400);
+  }
+  const firstReply = await app.inject({ method: 'POST', url: `${manage}/messages`, headers, payload: { id: randomUUID(), text: 'Primera respuesta sin asignar' } });
+  assert.equal(firstReply.statusCode, 202);
+  assert.equal(firstReply.json().send_state, 'submitted');
+  const assigned = async () => (await pool.query('SELECT assigned_user_id FROM conversations WHERE id=$1', [conv])).rows[0].assigned_user_id;
+  assert.equal(await assigned(), user);
+  const assignmentHistory = (await app.inject({ url: `${manage}/activity`, headers })).json().activity;
+  assert.equal(assignmentHistory.length, 1);
+  assert.equal(assignmentHistory[0].field, 'assigned_user_id');
+  assert.equal(assignmentHistory[0].old_value, null);
+  assert.equal(assignmentHistory[0].new_value, user);
   assert.equal((await app.inject({ method: 'PATCH', url: manage, headers, payload: { assignedUserId: user, status: 'pending' } })).statusCode, 200);
   const events = (await app.inject({ method: 'GET', url: `${manage}/activity`, headers })).json().activity;
   assert.equal(events.length, 2);
@@ -51,17 +74,22 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
   assert.equal((await app.inject({ method: 'GET', url: path })).statusCode, 401);
   assert.equal((await app.inject({ method: 'GET', url: `/api/conversations/${foreignConv}/messages`, headers })).statusCode, 404);
   assert.equal((await app.inject({ method: 'POST', url: `/api/conversations/${foreignConv}/messages`, headers, payload: { id: randomUUID(), text: 'Hola' } })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'POST', url: path, headers: foreignHeaders, payload: { id: randomUUID(), text: 'No puede responder aquí' } })).statusCode, 404);
+  assert.equal(sends, 1);
   const id = randomUUID();
   const payload = { id, text: 'Hola, ¿cómo estás?' };
   const responses = await Promise.all([app.inject({ method: 'POST', url: path, headers, payload }), app.inject({ method: 'POST', url: path, headers, payload })]);
   assert.ok(responses.every((response) => response.statusCode === 202));
-  assert.equal(sends, 1);
+  assert.equal(sends, 2);
+  assert.equal(await assigned(), user);
   assert.equal((await app.inject({ method: 'POST', url: path, headers, payload: { id, text: 'Otro texto' } })).statusCode, 409);
   const history = await app.inject({ method: 'GET', url: path, headers });
-  assert.equal(history.json().messages.length, 1);
-  assert.equal(history.json().messages[0].body, payload.text);
-  assert.equal(history.json().messages[0].send_state, 'submitted');
-  assert.equal((await app.inject({ method: 'POST', url: path, headers: secondHeaders, payload: { id: randomUUID(), text: 'No corresponde' } })).statusCode, 409);
+  assert.equal(history.json().messages.length, 2);
+  const response = history.json().messages.find((message: { id: string }) => message.id === id);
+  assert.equal(response.body, payload.text);
+  assert.equal(response.send_state, 'submitted');
+  assert.equal((await app.inject({ method: 'POST', url: path, headers: secondHeaders, payload: { id: randomUUID(), text: 'Otra persona de la empresa' } })).statusCode, 202);
+  assert.equal(await assigned(), user);
   let release!: () => void;
   waitForSend = new Promise<void>((resolve) => { release = resolve; });
   const sendStarted = new Promise<void>((resolve) => { started = resolve; });
@@ -72,8 +100,9 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(reassigned, false);
   release(); await inFlight; assert.equal((await reassignment).statusCode, 200);
-  assert.equal((await app.inject({ method: 'POST', url: path, headers, payload: { id: randomUUID(), text: 'Ya no asignado' } })).statusCode, 409);
-  assert.equal((await app.inject({ method: 'PATCH', url: manage, headers, payload: { assignedUserId: user } })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'POST', url: path, headers, payload: { id: randomUUID(), text: 'Respuesta después de reasignar' } })).statusCode, 202);
+  assert.equal(await assigned(), secondUser);
+  assert.equal((await app.inject({ method: 'PATCH', url: manage, headers, payload: { assignedUserId: null } })).statusCode, 200);
   waitForSend = null; started = null;
   fail = true;
   const uncertain = { id: randomUUID(), text: 'Otro mensaje' };
@@ -81,7 +110,8 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
   const again = await app.inject({ method: 'POST', url: path, headers, payload: uncertain });
   assert.equal(first.json().send_state, 'unknown');
   assert.equal(again.json().send_state, 'unknown');
-  assert.equal(sends, 3);
+  assert.equal(sends, 6);
+  assert.equal(await assigned(), null);
   await pool.query(`INSERT INTO messages (organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at)
     SELECT $1,$2,$3,'old-'||n,'incoming','Anterior',now()-n*interval '1 minute' FROM generate_series(1,52) n`, [org, channel, conv]);
   const page = (await app.inject({ method: 'GET', url: path, headers })).json();
@@ -89,7 +119,7 @@ test('historial y envío respetan organización, canal e idempotencia sin reinte
   assert.equal(page.hasMore, true);
   await pool.query("INSERT INTO messages (organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at) VALUES ($1,$2,$3,'newest','incoming','Nuevo',now()+interval '1 second')", [org, channel, conv]);
   const older = (await app.inject({ method: 'GET', url: `${path}?before=${page.messages[0].id}`, headers })).json();
-  assert.equal(older.messages.length, 5);
+  assert.equal(older.messages.length, 8);
   assert.equal(older.hasMore, false);
   assert.ok(older.messages.every((message: { id: string }) => !page.messages.some((previous: { id: string }) => previous.id === message.id)));
 });
