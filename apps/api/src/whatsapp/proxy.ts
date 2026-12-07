@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { Agent } from 'node:https';
+import { isIP } from 'node:net';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { ProxyAgent, Socks5ProxyAgent } from 'undici';
@@ -22,16 +23,19 @@ export function parseProxyUrl(value: string): ProxyConfig | null {
   if ((url.pathname !== '' && url.pathname !== '/') || url.search || url.hash) return null;
   const port = Number(url.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return {
-    protocol: url.protocol.slice(0, -1) as ProxyConfig['protocol'],
-    host: url.hostname, port,
-    username: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
-  };
+  try {
+    return {
+      protocol: url.protocol.slice(0, -1) as ProxyConfig['protocol'],
+      host: url.hostname, port,
+      username: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
+    };
+  } catch { return null; }
 }
 
 /** Los puertos persistentes de la pasarela DataImpulse usan su propio TTL. */
 export function dataImpulseStickyProxy(config: ProxyConfig, port = config.port): ProxyConfig | null {
-  if (config.host !== 'gw.dataimpulse.com' || !Number.isInteger(port) || port < 10_000 || port > 20_000) return null;
+  if (!['socks5', 'socks5h'].includes(config.protocol) || !config.password ||
+      config.host !== 'gw.dataimpulse.com' || !Number.isInteger(port) || port < 10_000 || port > 20_000) return null;
   const [login, ...suffix] = config.username.split('__');
   if (!login) return null;
   const options = suffix.join('__').split(';').filter((option) => option && !/^(?:sessid|sessttl)[.]/i.test(option));
@@ -102,16 +106,26 @@ export async function closeProxyAgents(agents: ProxyAgents | undefined) {
   await agents.dispatcher.close().catch(() => {});
 }
 
-/**
- * Consulta la IP pública con la que sale el proxy. Falla si el proxy no responde.
- * Usa el fetch global de Node, el mismo que usa Baileys para media, app-state e historial:
- * si el dispatcher no fuera compatible con esa versión de Node, el canal falla cerrado en vez de
- * salir por la IP del servidor. Requiere Node 26 (undici 8 incluido), como indica .nvmrc.
- */
-export async function checkExitIp(agents: ProxyAgents, timeoutMs = 10000, url = 'https://api.ipify.org?format=json'): Promise<string> {
-  const response = await fetch(url, { dispatcher: agents.dispatcher, signal: AbortSignal.timeout(timeoutMs) } as RequestInit);
-  if (!response.ok) throw new Error('El proxy no respondió correctamente.');
-  const data = await response.json() as { ip?: unknown };
-  if (typeof data.ip !== 'string' || !/^[0-9a-f.:]{3,45}$/i.test(data.ip)) throw new Error('El proxy devolvió una IP inválida.');
-  return data.ip;
+export type ProxyLocation = { exitIp: string; countryCode: string };
+
+/** Usa el dispatcher de la línea para comprobar la salida real sin conexión directa. */
+export async function checkProxyLocation(
+  agents: ProxyAgents, timeoutMs = 10000, url = 'https://www.cloudflare.com/cdn-cgi/trace',
+): Promise<ProxyLocation> {
+  const response = await fetch(url, {
+    dispatcher: agents.dispatcher, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+  } as RequestInit);
+  if (!response.ok) throw new Error('No se pudo comprobar el proxy.');
+  const trace = await response.text();
+  const ip = trace.match(/^ip=([^\r\n]+)$/m)?.[1] ?? '';
+  const countryCode = trace.match(/^loc=([A-Z]{2})$/m)?.[1];
+  if (!isIP(ip) || !countryCode || countryCode === 'XX') throw new Error('No se pudo identificar la IP y el país del proxy.');
+  const exitIp = isIP(ip) === 6 ? new URL('http://[' + ip + ']').hostname.slice(1, -1) : ip;
+  return { exitIp, countryCode };
+}
+
+export async function probeChannelProxy(config: ProxyConfig): Promise<ProxyLocation> {
+  const agents = createProxyAgents(config);
+  try { return await checkProxyLocation(agents); }
+  finally { await closeProxyAgents(agents); }
 }

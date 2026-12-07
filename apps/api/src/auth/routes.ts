@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
@@ -7,7 +7,8 @@ import { registerQuickReplyRoutes } from './quick-replies.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
-import { checkExitIp, closeProxyAgents, createProxyAgents, dataImpulseStickyProxy, encryptProxy, maskProxy, parseProxyUrl, proxyIpChangeAssignments } from '../whatsapp/proxy.js';
+import { encryptProxy, maskProxy, parseProxyUrl, probeChannelProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from '../whatsapp/proxy.js';
+import type { ProxyLocation } from '../whatsapp/proxy.js';
 
 type Principal = { id: string; display_name: string } & (
   { role: 'operator'; organization_id: string } | { role: 'platform_admin'; organization_id: null }
@@ -20,7 +21,38 @@ const sessionToken = (request: FastifyRequest) => {
   return match?.[1];
 };
 
-export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAppManager) {
+type ChannelProxyInput = { proxyUrl?: unknown; stickyPort?: unknown };
+type ProxyProof = ProxyLocation & { label: string; sharedIp: boolean };
+const duplicateStickyPort = 'El puerto sticky ya está en uso. Elegí otro puerto.';
+const verifiedProxy = `a.proxy_sticky_port IS NOT NULL AND a.proxy_encrypted IS NOT NULL AND a.proxy_exit_ip IS NOT NULL
+  AND a.proxy_checked_at IS NOT NULL AND a.proxy_label ~ '^socks5h?://gw[.]dataimpulse[.]com:'`;
+
+function stickyPortConflict(error: unknown) {
+  const pgError = error as { code?: string; constraint?: string };
+  return pgError.code === '23505' && pgError.constraint === 'channel_accounts_dataimpulse_sticky_port_unique';
+}
+
+async function prepareChannelProxy(pool: Pool, id: string, body: ChannelProxyInput | null, probe: typeof probeChannelProxy):
+  Promise<{ encrypted: string; proof: ProxyProof } | { code: number; error: string }> {
+  const parsed = typeof body?.proxyUrl === 'string' ? parseProxyUrl(body.proxyUrl) : null;
+  const config = parsed && typeof body?.stickyPort === 'number' ? dataImpulseStickyProxy(parsed, body.stickyPort) : null;
+  if (!config) return { code: 400, error: 'Ingresá un proxy SOCKS5 de DataImpulse con credenciales y un puerto sticky entre 10000 y 20000.' };
+  if ((await pool.query('SELECT 1 FROM channel_accounts WHERE proxy_sticky_port=$1 AND id<>$2', [config.port, id])).rowCount) {
+    return { code: 409, error: duplicateStickyPort };
+  }
+  let location: ProxyLocation;
+  try { location = await probe(config); }
+  catch { return { code: 422, error: 'No se pudo comprobar la IP y el país. Revisá el proxy y volvé a probar.' }; }
+  let encrypted: string;
+  try { encrypted = encryptProxy(config, id); }
+  catch { return { code: 503, error: 'Falta configurar WHATSAPP_SESSION_KEY en el servidor.' }; }
+  const shared = await pool.query('SELECT 1 FROM channel_accounts WHERE proxy_exit_ip=$1 AND id<>$2 LIMIT 1', [location.exitIp, id]);
+  return { encrypted, proof: { ...location, label: maskProxy(config), sharedIp: Boolean(shared.rowCount) } };
+}
+
+export function registerAuth(
+  app: FastifyInstance, pool: Pool, whatsapp: WhatsAppManager, probe = probeChannelProxy,
+) {
   app.decorateRequest('principal', null);
   const auditedRoutes: Record<string, string> = {
     'POST /api/auth/login': 'login', 'POST /api/auth/logout': 'logout',
@@ -287,7 +319,12 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     } finally { try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [id]); } finally { client.release(); } }
   });
   app.get('/api/channels', { preHandler: requireOperator }, async (request) => {
-    const result = await pool.query<{ id: string; connection_type: string; connection_status: string; needs_new_qr: boolean }>('SELECT id, phone_number, display_name, connection_status, connection_type, proxy_label, proxy_exit_ip, proxy_checked_at, proxy_sticky_port, proxy_previous_ip, proxy_changed_ip, proxy_ip_changed_at, needs_new_qr FROM channel_accounts WHERE organization_id = $1', [request.principal!.organization_id]);
+    const result = await pool.query<{ id: string; connection_type: string; connection_status: string; needs_new_qr: boolean }>(`SELECT
+      id,phone_number,display_name,connection_status,connection_type,proxy_label,proxy_exit_ip,proxy_country_code,proxy_checked_at,
+      proxy_sticky_port,proxy_previous_ip,proxy_changed_ip,proxy_ip_changed_at,needs_new_qr,
+      (phone_number IS NOT NULL OR provider_account_id IS NOT NULL) AS linked_account,
+      (${verifiedProxy}) AS proxy_ready
+      FROM channel_accounts a WHERE organization_id=$1`, [request.principal!.organization_id]);
     return { channels: result.rows.map((channel) => {
       if (channel.connection_type !== 'whatsapp_web') return channel;
       const live = whatsapp.get(channel.id);
@@ -299,12 +336,26 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     }) };
   });
   app.post('/api/channels', { preHandler: requireOperator }, async (request, reply) => {
-    const body = request.body as { displayName?: unknown } | null;
+    const body = request.body as (ChannelProxyInput & { displayName?: unknown }) | null;
     if (typeof body?.displayName !== 'string' || !body.displayName.trim() || body.displayName.length > 100) return reply.code(400).send({ error: 'Nombre inválido' });
-    const result = await pool.query<{ id: string }>(`WITH available AS (SELECT id FROM organizations WHERE id=$1 AND status='active' FOR SHARE)
-      INSERT INTO channel_accounts (organization_id, display_name, connection_type, connection_status, created_by_user_id)
-      SELECT id,$2,'whatsapp_web','disconnected',$3 FROM available RETURNING id`, [request.principal!.organization_id, body.displayName.trim(), request.principal!.id]);
-    return result.rows[0] ? reply.code(201).send({ id: result.rows[0].id }) : reply.code(404).send({ error: 'Empresa no disponible.' });
+    const id = randomUUID();
+    const inputsProvided = body.proxyUrl !== undefined || body.stickyPort !== undefined;
+    const prepared = inputsProvided ? await prepareChannelProxy(pool, id, body, probe) : null;
+    if (prepared && 'error' in prepared) return reply.code(prepared.code).send({ error: prepared.error });
+    const proof = prepared?.proof;
+    try {
+      const result = await pool.query<{ id: string }>(`WITH available AS (SELECT id FROM organizations WHERE id=$1 AND status='active' FOR SHARE)
+        INSERT INTO channel_accounts (id,organization_id,display_name,connection_type,connection_status,created_by_user_id,
+          proxy_encrypted,proxy_label,proxy_exit_ip,proxy_country_code,proxy_checked_at)
+        SELECT $4,id,$2,'whatsapp_web','disconnected',$3,$5,$6,$7,$8,CASE WHEN $5::text IS NOT NULL THEN now() END
+        FROM available RETURNING id`, [request.principal!.organization_id, body.displayName.trim(), request.principal!.id, id,
+        prepared?.encrypted ?? null, proof?.label ?? null, proof?.exitIp ?? null, proof?.countryCode ?? null]);
+      if (!result.rows[0]) return reply.code(404).send({ error: 'Empresa no disponible.' });
+      return reply.code(201).send(proof ? { id, proxy: proof } : { id });
+    } catch (error) {
+      if (stickyPortConflict(error)) return reply.code(409).send({ error: duplicateStickyPort });
+      throw error;
+    }
   });
   async function ownChannel(request: FastifyRequest, reply: FastifyReply) {
     const id = (request.params as { id: string }).id;
@@ -314,17 +365,25 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
   }
   app.post('/api/channels/:id/connect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { rows: [state] } = await pool.query<{ available: boolean; reactivated: boolean }>(`WITH available AS (
+    const { rows: [state] } = await pool.query<{ available: boolean; ready: boolean; previous_status: string; changed: boolean }>(`WITH available AS (
       SELECT id FROM organizations WHERE id=$2 AND status='active' FOR SHARE
-    ), reactivated AS (
-      UPDATE channel_accounts a SET connection_status='awaiting_qr' FROM available o
-      WHERE a.id=$1 AND a.organization_id=o.id AND a.connection_status='revoked' RETURNING a.id
-    ) SELECT EXISTS (SELECT 1 FROM available) AS available, EXISTS (SELECT 1 FROM reactivated) AS reactivated`, [id, request.principal!.organization_id]);
+    ), target AS MATERIALIZED (
+      SELECT a.id,a.connection_status AS previous_status,(${verifiedProxy}) AS ready
+      FROM channel_accounts a JOIN available o ON a.organization_id=o.id
+      WHERE a.id=$1 FOR UPDATE OF a
+    ), starting AS (
+      UPDATE channel_accounts a SET connection_status='awaiting_qr' FROM target t
+      WHERE a.id=t.id AND t.ready AND t.previous_status IN ('revoked','disconnected') RETURNING a.id
+    )
+    SELECT EXISTS (SELECT 1 FROM available) AS available,
+      (SELECT ready FROM target) AS ready, (SELECT previous_status FROM target) AS previous_status,
+      EXISTS (SELECT 1 FROM starting) AS changed`, [id, request.principal!.organization_id]);
     if (!state?.available) return reply.code(404).send({ error: 'Empresa no disponible.' });
+    if (!state.ready) return reply.code(409).send({ error: 'Probá y guardá el proxy SOCKS5 sticky antes de generar el QR.' });
     try { await whatsapp.start(id); return reply.code(202).send({ status: 'starting' }); }
     catch {
-      if (state.reactivated) await pool.query("UPDATE channel_accounts SET connection_status='revoked' WHERE id=$1 AND connection_status='awaiting_qr'", [id]);
-      return reply.code(503).send({ error: 'No se pudo iniciar la conexión. Revisá la configuración del servidor.' });
+      if (state.changed) await pool.query("UPDATE channel_accounts SET connection_status=$2 WHERE id=$1 AND connection_status='awaiting_qr'", [id, state.previous_status]);
+      return reply.code(503).send({ error: 'No se pudo iniciar la conexión. Comprobá que el proxy esté disponible.' });
     }
   });
   app.get('/api/channels/:id/connection', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
@@ -336,49 +395,30 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     )).rowCount ? 'needs_new_qr' : result.state;
     reply.header('Cache-Control', 'no-store');
     return { status: state, qr: result.qr ? await QRCode.toDataURL(result.qr, { errorCorrectionLevel: 'M' }) : null,
-      exitIp: result.exitIp, reconnects: result.reconnects, lastError: result.lastError, nextRetryAt: result.nextRetryAt };
+      exitIp: result.exitIp, ...(result.countryCode ? { countryCode: result.countryCode } : {}), reconnects: result.reconnects, lastError: result.lastError, nextRetryAt: result.nextRetryAt };
   });
-  // Asigna o quita el proxy de salida de un canal. Se prueba antes de guardar y se guarda cifrado.
-  // Solo con el canal detenido, para no cambiar la IP de una sesión activa.
   app.put('/api/channels/:id/proxy', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
-    const id = (request.params as { id: string }).id;
-    const body = request.body as { proxyUrl?: unknown; stickyPort?: unknown } | null;
-    if (whatsapp.isActive(id)) return reply.code(409).send({ error: 'Desconectá el canal antes de cambiar su proxy.' });
-    if (body?.proxyUrl === null) {
-      await pool.query(`UPDATE channel_accounts SET proxy_encrypted=NULL, proxy_label=NULL, proxy_exit_ip=NULL, proxy_checked_at=NULL,
-        proxy_previous_ip=NULL, proxy_changed_ip=NULL, proxy_ip_changed_at=NULL WHERE id=$1 AND organization_id=$2`,
-        [id, request.principal!.organization_id]);
-      return reply.code(200).send({ proxy: null });
-    }
-    const parsed = typeof body?.proxyUrl === 'string' ? parseProxyUrl(body.proxyUrl) : null;
-    if (!parsed) return reply.code(400).send({ error: 'Proxy inválido. Formato: socks5://usuario:clave@host:puerto o http://usuario:clave@host:puerto' });
-    const port = body?.stickyPort;
-    const sticky = port === undefined ? dataImpulseStickyProxy(parsed)
-      : typeof port === 'number' ? dataImpulseStickyProxy(parsed, port) : null;
-    if (port !== undefined && !sticky) return reply.code(400).send({ error: 'Usá una URL de DataImpulse y un puerto sticky entero entre 10000 y 20000.' });
-    if (parsed.host === 'gw.dataimpulse.com' && parsed.port >= 10_000 && parsed.port <= 20_000 && !sticky) {
-      return reply.code(400).send({ error: 'La sesión sticky de DataImpulse requiere un usuario.' });
-    }
-    const config = sticky ?? parsed;
-    let exitIp: string;
-    const agents = createProxyAgents(config);
-    try { exitIp = await checkExitIp(agents); }
-    catch { return reply.code(422).send({ error: 'El proxy no respondió. Revisá host, puerto y credenciales.' }); }
-    finally { await closeProxyAgents(agents); }
-    let encrypted: string;
-    try { encrypted = encryptProxy(config, id); }
-    catch { return reply.code(503).send({ error: 'Falta configurar WHATSAPP_SESSION_KEY en el servidor.' }); }
+    const { id } = request.params as { id: string };
+    const org = request.principal!.organization_id;
+    const unavailable = { error: 'Desvinculá la línea antes de cambiar su proxy.' };
+    const editable = "connection_status IN ('disconnected','revoked') AND phone_number IS NULL AND provider_account_id IS NULL";
+    if (whatsapp.isActive(id) || !(await pool.query(
+      `SELECT 1 FROM channel_accounts WHERE id=$1 AND organization_id=$2 AND ${editable}`, [id, org],
+    )).rowCount) return reply.code(409).send(unavailable);
+    const prepared = await prepareChannelProxy(pool, id, request.body as ChannelProxyInput | null, probe);
+    if ('error' in prepared) return reply.code(prepared.code).send({ error: prepared.error });
+    if (whatsapp.isActive(id)) return reply.code(409).send(unavailable);
+    const { proof, encrypted } = prepared;
     try {
-      await pool.query(`UPDATE channel_accounts SET proxy_encrypted=$3, proxy_label=$4, ${proxyIpChangeAssignments}
-        WHERE id=$1 AND organization_id=$5`, [id, exitIp, encrypted, maskProxy(config), request.principal!.organization_id]);
+      const result = await pool.query(`UPDATE channel_accounts SET proxy_encrypted=$3, proxy_label=$4,
+        ${proxyIpChangeAssignments}, proxy_country_code=$6
+        WHERE id=$1 AND organization_id=$5 AND ${editable}`, [id, proof.exitIp, encrypted, proof.label, org, proof.countryCode]);
+      if (!result.rowCount) return reply.code(409).send(unavailable);
     } catch (error) {
-      const pgError = error as { code?: string; constraint?: string };
-      if (pgError.code === '23505' && pgError.constraint === 'channel_accounts_dataimpulse_sticky_port_unique') {
-        return reply.code(409).send({ error: 'El puerto sticky ya está en uso. Elegí otro puerto.' });
-      }
+      if (stickyPortConflict(error)) return reply.code(409).send({ error: duplicateStickyPort });
       throw error;
     }
-    return reply.code(200).send({ proxy: { label: maskProxy(config), exitIp } });
+    return reply.code(200).send({ proxy: proof });
   });
   app.post('/api/channels/:id/disconnect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     try {
