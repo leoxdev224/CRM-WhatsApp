@@ -160,7 +160,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     const org = request.principal!.organization_id;
     const [channels, operators] = await Promise.all([
       pool.query('SELECT id,display_name,phone_number FROM channel_accounts WHERE organization_id=$1 ORDER BY display_name,id', [org]),
-      pool.query("SELECT id,display_name FROM users WHERE organization_id=$1 AND status='active' ORDER BY display_name,id", [org]),
+      pool.query("SELECT id,display_name FROM users WHERE organization_id=$1 AND role='operator' AND status='active' AND archived_at IS NULL ORDER BY display_name,id", [org]),
     ]);
     return { channels: channels.rows, operators: operators.rows };
   });
@@ -179,7 +179,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [id]);
       const current = await client.query<{status: string; assigned_user_id: string | null}>('SELECT status,assigned_user_id FROM conversations WHERE id=$1 AND organization_id=$2 FOR UPDATE', [id, org]);
       if (!current.rowCount) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Conversación no encontrada' }); }
-      if (body.assignedUserId && !(await client.query("SELECT 1 FROM users WHERE id=$1 AND organization_id=$2 AND status='active'", [body.assignedUserId, org])).rowCount) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Responsable inválido' }); }
+      if (body.assignedUserId && !(await client.query("SELECT 1 FROM users WHERE id=$1 AND organization_id=$2 AND role='operator' AND status='active' AND archived_at IS NULL", [body.assignedUserId, org])).rowCount) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Responsable inválido' }); }
       const old = current.rows[0]!;
       const assigned = body.assignedUserId === undefined ? old.assigned_user_id : body.assignedUserId as string | null;
       const status = body.status === undefined ? old.status : body.status as string;
@@ -252,7 +252,6 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
       if (prior.conversation_id !== id || prior.body !== body.text || !prior.send_state) return reply.code(409).send({ error: 'Identificador de envío ya utilizado' });
       return reply.code(202).send({ id: body.id, send_state: prior.send_state });
     }
-    if (target.assigned_user_id !== request.principal!.id) return reply.code(409).send({ error: 'Asignate esta conversación antes de responder.' });
     if (target.connection_type !== 'whatsapp_web' || !/@(s\.whatsapp\.net|lid|g\.us)$/.test(target.external_id)) return reply.code(409).send({ error: 'Este canal no permite enviar mensajes' });
     if (whatsapp.get(target.channel_account_id).state !== 'connected') return reply.code(409).send({ error: 'El canal está desconectado' });
     const externalId = generateMessageIDV2();
@@ -267,7 +266,21 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     let state = 'submitted';
     try { await whatsapp.sendText(target.channel_account_id, target.external_id, body.text, externalId); }
     catch { state = 'unknown'; request.log.warn({ code: 'whatsapp_send_unconfirmed' }, 'Resultado de envío incierto'); }
-    await client.query('UPDATE messages SET send_state=$1 WHERE id=$2 AND organization_id=$3', [state, body.id, org]);
+    if (state === 'submitted' && target.assigned_user_id === null) {
+      await client.query(`WITH submitted AS (
+        UPDATE messages SET send_state='submitted' WHERE id=$1 AND organization_id=$2 RETURNING conversation_id,organization_id
+      ), assigned AS (
+        UPDATE conversations c SET assigned_user_id=$3 FROM submitted
+        WHERE c.id=submitted.conversation_id AND c.organization_id=submitted.organization_id AND c.assigned_user_id IS NULL
+          AND EXISTS (SELECT 1 FROM users WHERE id=$3 AND organization_id=$2
+            AND role='operator' AND status='active' AND archived_at IS NULL)
+        RETURNING c.id,c.organization_id
+      )
+      INSERT INTO conversation_activity (organization_id,conversation_id,actor_id,field,new_value)
+      SELECT organization_id,id,$3,'assigned_user_id',$3::uuid::text FROM assigned`, [body.id, org, request.principal!.id]);
+    } else {
+      await client.query('UPDATE messages SET send_state=$1 WHERE id=$2 AND organization_id=$3', [state, body.id, org]);
+    }
     return reply.code(202).send({ id: body.id, send_state: state });
     } finally { try { await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [id]); } finally { client.release(); } }
   });

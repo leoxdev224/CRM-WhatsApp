@@ -126,7 +126,7 @@ La implementación permite una sola instancia de la API administrando sesiones d
 
 En cada conversación se muestran los datos disponibles del contacto o grupo, su responsable y su estado. Los integrantes de la organización pueden asignar o reasignar responsables y cambiar el estado entre abierta, en espera y resuelta; el historial indica quién hizo cada cambio. Las notas internas quedan asociadas a la conversación, son visibles para la organización y no se envían a WhatsApp.
 
-Para responder, la conversación debe estar asignada al usuario que envía. La API comprueba la asignación y espera a que termine un envío antes de aplicar una reasignación. Esto reduce respuestas cruzadas entre operadores del CRM, pero no bloquea otras sesiones del mismo usuario ni respuestas hechas directamente desde WhatsApp. La asignación no cambia automáticamente al recibir mensajes. Ejecutá `npm run db:migrate` antes de iniciar la versión nueva.
+Cualquier operador puede responder en las conversaciones de su empresa. Si WhatsApp acepta el envío y la conversación estaba sin responsable, se asigna al operador que respondió y queda registrado en el historial. Las respuestas conservan un responsable que ya estaba asignado y los mensajes entrantes no cambian la asignación. Ejecutá `npm run db:migrate` antes de iniciar la versión nueva.
 
 La política propuesta de seguridad, auditoría, retención y copias cifradas está en [seguridad y operación](docs/security-operations.md). Las pruebas y pendientes de acceso, permisos y doble factor están en [validación de acceso](docs/validacion-acceso.md).
 

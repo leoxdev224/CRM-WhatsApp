@@ -171,3 +171,27 @@ test('PostgreSQL reserva los puertos sticky y guarda los datos del cambio de IP'
     await pool.end();
   }
 });
+
+test('la migración quita la asignación de Citycrm y conserva otros responsables', async () => {
+  const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('CREATE TEMP TABLE conversations (label text, assigned_user_id uuid)');
+    await client.query(`INSERT INTO conversations VALUES
+      ('primera de Citycrm','afa40b9e-adbb-4a29-aca4-a18dc4d0d66d'),
+      ('segunda de Citycrm','afa40b9e-adbb-4a29-aca4-a18dc4d0d66d'),
+      ('de otro operador','cccccccc-cccc-4ccc-8ccc-cccccccccccc')`);
+    await client.query(await readFile(new URL('../db/migrations/020_clear_citycrm_chat_assignments.sql', import.meta.url), 'utf8'));
+    const { rows } = await client.query('SELECT label,assigned_user_id FROM conversations ORDER BY label');
+    assert.deepEqual(rows, [
+      { label: 'de otro operador', assigned_user_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+      { label: 'primera de Citycrm', assigned_user_id: null },
+      { label: 'segunda de Citycrm', assigned_user_id: null },
+    ]);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
+});
