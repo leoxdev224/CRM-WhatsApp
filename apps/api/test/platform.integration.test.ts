@@ -16,6 +16,7 @@ test('operadores administran canales propios y la máster solo administra la pla
   const operatorToken = randomBytes(32).toString('hex'), masterToken = randomBytes(32).toString('hex');
   t.after(async () => {
     await pool.query('DELETE FROM security_audit WHERE organization_id = ANY($1::uuid[]) OR actor_id = ANY($2::uuid[])', [[org, otherOrg], [operator, master]]);
+    await pool.query('DELETE FROM conversations WHERE organization_id=$1', [org]);
     await pool.query('DELETE FROM channel_accounts WHERE organization_id = ANY($1::uuid[])', [[org, otherOrg]]);
     await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[operator, master]]);
     await pool.query('DELETE FROM organizations WHERE id = ANY($1::uuid[])', [[org, otherOrg]]);
@@ -30,7 +31,8 @@ test('operadores administran canales propios y la máster solo administra la pla
   assert.equal(list.statusCode, 200);
   assert.deepEqual(list.json().channels.map((channel: { id: string }) => channel.id), [own]);
   assert.equal((await app.inject({ method: 'GET', url: `/api/channels/${foreign}/connection`, headers })).statusCode, 404);
-  assert.equal((await app.inject({ method: 'POST', url: '/api/channels', headers, payload: { displayName: 'Nuevo' } })).statusCode, 201);
+  const created = await app.inject({ method: 'POST', url: '/api/channels', headers, payload: { displayName: 'Nuevo' } });
+  assert.equal(created.statusCode, 201);
   assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${own}/disconnect`, headers })).statusCode, 204);
 
   await pool.query("INSERT INTO users (id, email, display_name, role, mfa_required, mfa_secret_encrypted) VALUES ($1, $1::uuid::text || '@example.test', 'Máster', 'platform_admin', true, 'prueba')", [master]);
@@ -40,6 +42,21 @@ test('operadores administran canales propios y la máster solo administra la pla
   for (const url of ['/api/conversations', '/api/channels', '/api/inbox/options']) {
     assert.equal((await app.inject({ method: 'GET', url, headers: masterHeaders })).statusCode, 403);
   }
+
+  const platform = '/api/platform/organizations';
+  assert.equal((await app.inject({ method: 'DELETE', url: `${platform}/${org}`, headers })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'DELETE', url: `${platform}/${org}`, headers: masterHeaders })).statusCode, 409);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${created.json().id}/disconnect`, headers })).statusCode, 204);
+  const chat = await pool.query("INSERT INTO conversations (organization_id,channel_account_id,kind,external_id) VALUES ($1,$2,'group','grupo@g.us') RETURNING id", [org, own]);
+  const pending = await app.inject({ method: 'POST', url: `${platform}/${org}/invitations`, headers: masterHeaders, payload: { email: `${org}@example.test` } });
+  assert.equal(pending.statusCode, 201);
+  assert.equal((await app.inject({ method: 'DELETE', url: `${platform}/${org}`, headers: masterHeaders })).statusCode, 204);
+  const visible = (await app.inject({ method: 'GET', url: platform, headers: masterHeaders })).json().organizations as { id: string }[];
+  assert(!visible.some(row => row.id === org));
+  assert(visible.some(row => row.id === otherOrg));
+  assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/invitations/start', payload: { token: pending.json().token } })).statusCode, 410);
+  assert.equal((await pool.query('SELECT 1 FROM conversations WHERE id=$1', [chat.rows[0].id])).rowCount, 1);
 });
 
 test('la máster invita a un operador que activa su cuenta una sola vez con contraseña', async (t) => {
@@ -126,6 +143,15 @@ test('la máster invita a un operador que activa su cuenta una sola vez con cont
   assert.equal((await app.inject({
     method: 'POST', url: '/api/invitations/accept', payload: { token: expiringToken, displayName: 'Prueba', password },
   })).statusCode, 410);
+
+  const operatorPath = `${base}/operators/${id}`;
+  assert.equal((await app.inject({ method: 'DELETE', url: operatorPath, headers })).statusCode, 409);
+  assert.equal((await app.inject({ method: 'PATCH', url: operatorPath, headers, payload: { status: 'disabled' } })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'DELETE', url: operatorPath, headers })).statusCode, 204);
+  const remaining = (await app.inject({ method: 'GET', url: `${base}/operators`, headers })).json().operators as { id: string }[];
+  assert(!remaining.some(row => row.id === id));
+  assert.equal((await app.inject({ method: 'PATCH', url: operatorPath, headers, payload: { status: 'active' } })).statusCode, 404);
+  assert.equal((await pool.query('SELECT 1 FROM users WHERE id=$1 AND archived_at IS NOT NULL', [id])).rowCount, 1);
 });
 
 test('el rol SQL de la API solo puede insertar el rol predeterminado de operador', async (t) => {
@@ -150,6 +176,8 @@ test('el rol SQL de la API solo puede insertar el rol predeterminado de operador
     [org, `${org}@example.test`],
   );
   assert.equal(result.rows[0].role, 'operator');
+  assert.equal((await db.query('SELECT id FROM organizations WHERE id=$1 FOR SHARE', [org])).rowCount, 1);
+  assert.equal((await db.query("UPDATE organizations SET status='disabled', archived_at=now() WHERE id=$1", [org])).rowCount, 1);
   await assert.rejects(
     db.query("INSERT INTO users (email,display_name,role,mfa_required) VALUES ($1,'Máster inválida','platform_admin',true)", [`master-${org}@example.test`]),
     { code: '42501' },
