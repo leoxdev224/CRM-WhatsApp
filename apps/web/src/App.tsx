@@ -4,6 +4,7 @@ import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
 import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
+import { QuickReplies } from './QuickReplies.js';
 import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
@@ -14,25 +15,29 @@ function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
 }
 
-function OperatorWorkspace({ token, view }: { token: string; view: 'inbox' | 'channels' }) {
+function OperatorWorkspace({ token, view }: { token: string; view: 'inbox' | 'channels' | 'quick-replies' }) {
   return <>
     <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>
     {view === 'channels' && <Channels token={token} />}
+    {view === 'quick-replies' && <QuickReplies token={token} master={false} />}
   </>;
 }
 
 export function Workspace({ token, name, role, error, onLogout }: {
   token: string; name: string; role: string; error?: string; onLogout: () => void;
 }) {
-  const [view, setView] = useState<'inbox' | 'channels'>('inbox');
   const isMaster = role === 'platform_admin';
+  const [view, setView] = useState<'inbox' | 'channels' | 'companies' | 'quick-replies'>(isMaster ? 'companies' : 'inbox');
   return <div className="app-shell">
     <aside className="sidebar">
       <nav className="side-nav" aria-label="Navegación principal">
-        {isMaster ? <a href="#platform-title" aria-current="page"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1"/></svg>Empresas</a> : <>
+        {isMaster ? <button type="button" aria-current={view === 'companies' ? 'page' : undefined} onClick={() => setView('companies')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1"/></svg>Empresas</button> : <>
           <button type="button" aria-current={view === 'inbox' ? 'page' : undefined} onClick={() => setView('inbox')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 13 7 5h10l4 8v6H3z"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>Bandeja</button>
           <button type="button" aria-current={view === 'channels' ? 'page' : undefined} onClick={() => setView('channels')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4"/></svg>Canales</button>
         </>}
+        <button type="button" aria-current={view === 'quick-replies' ? 'page' : undefined} onClick={() => setView('quick-replies')}>
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 5h14v11H9l-4 3zM9 9h6m-6 3h4"/></svg>Mensajes rápidos
+        </button>
       </nav>
     </aside>
     <main className="workspace">
@@ -43,7 +48,8 @@ export function Workspace({ token, name, role, error, onLogout }: {
         </details>
       </header>
       {error && <p role="alert" className="global-error workspace-error">{error}</p>}
-      {isMaster ? <div className="platform-workspace"><Platform token={token} /></div> : <OperatorWorkspace token={token} view={view} />}
+      {isMaster ? view === 'quick-replies' ? <QuickReplies token={token} master /> : <div className="platform-workspace"><Platform token={token} /></div>
+        : <OperatorWorkspace token={token} view={view === 'companies' ? 'inbox' : view} />}
     </main>
   </div>;
 }

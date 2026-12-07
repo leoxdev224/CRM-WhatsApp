@@ -1,4 +1,5 @@
 import { ConversationDetails } from './ConversationDetails.js';
+import { useChatQuickReplies } from './ChatQuickReplies.js';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { contactTitle, initials, messageDay, messageTime } from './chat-display.js';
@@ -31,6 +32,7 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
   const [hasOlder, setHasOlder] = useState<boolean | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [text, setText] = useState('');
+  const quickReplies = useChatQuickReplies(token, text, setText);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState('');
@@ -112,12 +114,15 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
           {(hasOlder ?? data.hasMore) && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}
           <MessageList messages={messages} group={data.conversation.kind === 'group'} />
         </div>
+        <div className="chat-reply-area" {...quickReplies.handlers}>
+        {quickReplies.suggestions}
         {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
         {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}>
           {data.conversation.assigned_user_id !== data.current_user_id && <p className="composer-hint">Asignate la conversación desde Detalles para responder.</p>}
           <label className="sr-only" htmlFor="chat-reply">Tu respuesta</label>
           <div><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" disabled={busy || uncertain || !text.trim() || data.conversation.assigned_user_id !== data.current_user_id}>{busy ? 'Enviando…' : 'Enviar'}</button></div>
         </form> : <p className="chat-empty">Este canal de ejemplo no permite enviar mensajes.</p>}
+        </div>
       </>}
     </section>
     {data && <ConversationDetails token={token} id={id} conversation={data.conversation} refresh={() => setRetry((value) => value + 1)} />}
