@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { setImmediate as settle } from 'node:timers/promises';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import type makeWASocket from '@whiskeysockets/baileys';
+import { DisconnectReason } from '@whiskeysockets/baileys';
+import type { Pool } from 'pg';
+import { WhatsAppManager } from '../src/whatsapp/manager.js';
+import { encryptProxy, parseProxyUrl } from '../src/whatsapp/proxy.js';
+
+const channel = '33333333-3333-4333-8333-333333333333';
+process.env.WHATSAPP_SESSION_KEY ??= 'ab'.repeat(32);
+
+function setup(t: TestContext, { linked = false, proxy = false } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  const queries: { sql: string; params: unknown[] }[] = [];
+  const events: EventEmitter[] = [];
+  const errors: string[] = [];
+  const encrypted = proxy ? encryptProxy(parseProxyUrl('socks5://usuario:clave@gw.dataimpulse.com:10001')!, channel) : null;
+  const checks: string[] = [];
+  let ip = '203.0.113.10';
+  const query = async (sql: string, params: unknown[] = []) => {
+    queries.push({ sql, params });
+    if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
+    if (sql.includes('SELECT proxy_encrypted')) return { rows: [{ proxy_encrypted: encrypted, proxy_exit_ip: '203.0.113.10' }] };
+    return { rows: [], rowCount: 1 };
+  };
+  const client = { query, on() {}, release() {} };
+  const pool = { connect: async () => client, query } as unknown as Pool;
+  const makeSocket = ((config: Parameters<typeof makeWASocket>[0]) => {
+    const ev = new EventEmitter();
+    events.push(ev);
+    if (linked) config.auth.creds.me = { id: '5491100000000@s.whatsapp.net' };
+    return { ev, user: { id: '5491100000000@s.whatsapp.net' }, end: async () => {} };
+  }) as unknown as typeof makeWASocket;
+  const manager = new WhatsAppManager(pool, undefined, (code) => errors.push(code), {
+    makeSocket, resolveVersion: async () => undefined,
+    checkIp: async () => { checks.push(ip); return ip; },
+  });
+  t.after(() => manager.close());
+  return { manager, queries, events, checks, errors, setIp(value: string) { ip = value; } };
+}
+
+test('el QR vence a los tres minutos aunque se haya renovado y permite otro intento', async (t) => {
+  const { manager, events, queries } = setup(t);
+  await manager.start(channel);
+  assert.equal(manager.get(channel).state, 'starting');
+  t.mock.timers.tick(150_000);
+  events[0]!.emit('connection.update', { qr: 'qr-nuevo' });
+  t.mock.timers.tick(29_999);
+  assert.equal(manager.get(channel).qr, 'qr-nuevo');
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(manager.get(channel).state, 'qr_expired');
+  assert.equal(manager.get(channel).qr, null);
+  assert.ok(queries.some(({ params }) => params[1] === 'qr_expired'));
+  await manager.start(channel);
+  assert.equal(manager.get(channel).state, 'starting');
+});
+
+test('un corte de red reintenta con el proxy de la línea y persiste los motivos', async (t) => {
+  const { manager, events, checks, queries } = setup(t, { linked: true, proxy: true });
+  await manager.start(channel);
+  const close = { connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.connectionLost } } } };
+  events[0]!.emit('connection.update', close);
+  await settle();
+  assert.equal(manager.get(channel).nextRetryAt, Date.now() + 5000);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(manager.get(channel).reconnects, 1);
+  assert.equal(checks.length, 2);
+  events[1]!.emit('connection.update', close);
+  await settle();
+  assert.equal(manager.get(channel).nextRetryAt, Date.now() + 30_000);
+  assert.equal(queries.filter(({ params }) => params[2] === DisconnectReason.connectionLost).length, 2);
+});
+
+test('revocación de WhatsApp pide QR y cancela los reintentos', async (t) => {
+  const { manager, events, queries } = setup(t, { linked: true });
+  await manager.start(channel);
+  events[0]!.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.loggedOut } } } });
+  await settle();
+  assert.equal(manager.get(channel).state, 'needs_new_qr');
+  assert.equal(manager.get(channel).nextRetryAt, null);
+  assert.ok(queries.some(({ sql }) => sql.includes('needs_new_qr=true')));
+  assert.ok(queries.some(({ params }) => params[1] === 'session_revoked' && params[2] === 401));
+});
+
+test('un cambio de IP queda registrado sin interrumpir un socket conectado', async (t) => {
+  const { manager, events, queries, errors, setIp } = setup(t, { linked: true, proxy: true });
+  await manager.start(channel);
+  events[0]!.emit('connection.update', { connection: 'open' });
+  await settle();
+  setIp('203.0.113.20');
+  t.mock.timers.tick(300_000);
+  await settle();
+  assert.equal(manager.get(channel).state, 'connected');
+  assert.equal(manager.get(channel).exitIp, '203.0.113.20');
+  assert.deepEqual(errors, ['whatsapp_proxy_ip_changed']);
+  assert.ok(queries.some(({ sql, params }) => sql.includes('proxy_ip_changed_at') && params[1] === '203.0.113.20'));
+});

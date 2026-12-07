@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import type pg from 'pg';
 import { registerAuth } from '../src/auth/routes.js';
 import type { WhatsAppManager } from '../src/whatsapp/manager.js';
-import { checkExitIp, closeProxyAgents, createProxyAgents, decryptProxy, encryptProxy, maskProxy, parseProxyUrl } from '../src/whatsapp/proxy.js';
+import { checkExitIp, closeProxyAgents, createProxyAgents, dataImpulseStickyProxy, decryptProxy, encryptProxy, maskProxy, parseProxyUrl } from '../src/whatsapp/proxy.js';
 
 process.env.WHATSAPP_SESSION_KEY ??= 'ab'.repeat(32);
 const channel = '33333333-3333-4333-8333-333333333333';
@@ -79,4 +79,16 @@ test('PUT proxy rechaza cambios con el canal activo y URLs inválidas', async (t
   assert.equal(cleared.statusCode, 200);
   assert.deepEqual(cleared.json(), { proxy: null });
   assert.equal(idle.updates.length, 1);
+});
+
+test('DataImpulse valida el puerto sticky y normaliza la sesión a 120 minutos', () => {
+  const config = parseProxyUrl('socks5://usuario__cr.ar;sessttl.30;sessid.temporal:clave@gw.dataimpulse.com:824')!;
+  assert.equal(dataImpulseStickyProxy(config), null);
+  assert.deepEqual(dataImpulseStickyProxy(config, 10_001), {
+    ...config, port: 10_001, username: 'usuario__cr.ar;sessttl.120',
+  });
+  assert.equal(dataImpulseStickyProxy(config, 9_999), null);
+  assert.equal(dataImpulseStickyProxy(config, 10_001.5), null);
+  assert.equal(dataImpulseStickyProxy({ ...config, host: 'otro.example.test' }, 10_001), null);
+  assert.equal(dataImpulseStickyProxy({ ...config, username: '' }, 10_001), null);
 });

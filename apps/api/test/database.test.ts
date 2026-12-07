@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { proxyIpChangeAssignments } from '../src/whatsapp/proxy.js';
 import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
@@ -139,4 +141,33 @@ test('ready comprueba una conexión real con PostgreSQL y cierra el pool al apag
 
   await app.close();
   await assert.rejects(pool.query('SELECT 1'), /after calling end/);
+});
+
+test('PostgreSQL reserva los puertos sticky y guarda los datos del cambio de IP', async () => {
+  const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const a = randomUUID(), b = randomUUID();
+    await client.query('INSERT INTO organizations (id,name,slug) SELECT id,id::text,id::text FROM unnest($1::uuid[]) id', [[a,b]]);
+    const insert = "INSERT INTO channel_accounts (organization_id,display_name,connection_type,proxy_encrypted,proxy_label) VALUES ($1,'Prueba','whatsapp_web','cifrado',$2) RETURNING id,proxy_sticky_port";
+    const { rows: [line] } = await client.query(insert, [a, 'socks5://gw.dataimpulse.com:10001']);
+    assert.equal(line.proxy_sticky_port, 10001);
+    await client.query('SAVEPOINT duplicate_port');
+    await assert.rejects(client.query(insert, [b, 'http://gw.dataimpulse.com:10001']),
+      { code: '23505', constraint: 'channel_accounts_dataimpulse_sticky_port_unique' });
+    await client.query('ROLLBACK TO SAVEPOINT duplicate_port');
+    assert.equal((await client.query(insert, [b, 'socks5://gw.dataimpulse.com:10002'])).rowCount, 1);
+    for (const ip of ['203.0.113.10', '203.0.113.20', '203.0.113.20']) {
+      await client.query(`UPDATE channel_accounts SET ${proxyIpChangeAssignments} WHERE id=$1`, [line.id, ip]);
+    }
+    const { rows: [change] } = await client.query('SELECT proxy_previous_ip,proxy_changed_ip,proxy_ip_changed_at FROM channel_accounts WHERE id=$1', [line.id]);
+    assert.equal(change.proxy_previous_ip, '203.0.113.10');
+    assert.equal(change.proxy_changed_ip, '203.0.113.20');
+    assert.ok(change.proxy_ip_changed_at instanceof Date);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
 });

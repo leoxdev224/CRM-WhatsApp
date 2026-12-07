@@ -5,7 +5,7 @@ export type ClaimResult = 'connected' | 'duplicate' | 'duplicate_cleanup_failed'
 export async function claimAccount(pool: Pool, channelId: string, jid: string, phone: string | null, unlink: () => Promise<void>): Promise<ClaimResult> {
   if (!jid) throw new Error('WhatsApp no devolvió un identificador de cuenta.');
   try {
-    await pool.query("UPDATE channel_accounts SET phone_number=$2, provider_account_id=$3, connection_status='connected', connected_at=now() WHERE id=$1", [channelId, phone, jid]);
+    await pool.query("UPDATE channel_accounts SET phone_number=$2, provider_account_id=$3, connection_status='connected', needs_new_qr=false, connected_at=now() WHERE id=$1", [channelId, phone, jid]);
     return 'connected';
   } catch (error) {
     const pgError = error as { code?: string; constraint?: string };
