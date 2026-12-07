@@ -33,7 +33,7 @@ test('sesiones y permisos aíslan organizaciones y roles', async (t) => {
   await pool.query('INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)', [org, 'Test', org]);
   const hash = await hashPassword(password);
   await pool.query(`INSERT INTO users (id, organization_id, email, display_name, role, password_hash, mfa_required)
-    VALUES ($1,$3,$4,'Operador','operator',$6,false), ($2,$3,$5,'Operador con MFA','operator',$6,true)`, [operator, admin, org, email, adminEmail, hash]);
+    VALUES ($1,$3,$4,'Operador','operator',$6,false), ($2,$3,$5,'Operador anterior','operator',$6,true)`, [operator, admin, org, email, adminEmail, hash]);
   assert.equal((await app.inject({ method: 'GET', url: '/api/conversations' })).statusCode, 401);
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: 'incorrecta' } })).statusCode, 401);
   const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
@@ -42,6 +42,7 @@ test('sesiones y permisos aíslan organizaciones y roles', async (t) => {
   const headers = { authorization: `Bearer ${token}` };
   assert.deepEqual((await app.inject({ method: 'GET', url: '/api/conversations', headers })).json(), { conversations: [], hasMore: false });
   assert.equal((await app.inject({ method: 'GET', url: '/api/channels', headers })).statusCode, 200);
+  // Una cuenta migrada con datos históricos también entra solo con contraseña.
   await pool.query("UPDATE users SET mfa_secret_encrypted = 'secreto cifrado anterior' WHERE id = $1", [admin]);
   const adminLogin = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: adminEmail, password } });
   assert.equal(adminLogin.statusCode, 200);

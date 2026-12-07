@@ -35,8 +35,8 @@ test('operadores administran canales propios y la máster solo administra la pla
   assert.equal(created.statusCode, 201);
   assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${own}/disconnect`, headers })).statusCode, 204);
 
-  await pool.query("INSERT INTO users (id, email, display_name, role, mfa_required, mfa_secret_encrypted) VALUES ($1, $1::uuid::text || '@example.test', 'Máster', 'platform_admin', true, 'prueba')", [master]);
-  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',true)", [digest(masterToken), master]);
+  await pool.query("INSERT INTO users (id, email, display_name, role) VALUES ($1, $1::uuid::text || '@example.test', 'Máster', 'platform_admin')", [master]);
+  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')", [digest(masterToken), master]);
   const masterHeaders = authorization(masterToken);
   assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: masterHeaders })).json().user.role, 'platform_admin');
   for (const url of ['/api/conversations', '/api/channels', '/api/inbox/options']) {
@@ -77,8 +77,8 @@ test('la máster invita a un operador que activa su cuenta una sola vez con cont
     await pool.query('DELETE FROM users WHERE id=$1', [master]);
     await app.close();
   });
-  await pool.query("INSERT INTO users (id,email,display_name,role,mfa_required,mfa_secret_encrypted) VALUES ($1,$2,'Máster','platform_admin',true,'prueba')", [master, `${master}@example.test`]);
-  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',true)", [digest(masterToken), master]);
+  await pool.query("INSERT INTO users (id,email,display_name,role) VALUES ($1,$2,'Máster','platform_admin')", [master, `${master}@example.test`]);
+  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')", [digest(masterToken), master]);
   const headers = authorization(masterToken);
   const created = await app.inject({ method: 'POST', url: '/api/platform/organizations', headers, payload: { name: 'Empresa de prueba', slug } });
   assert.equal(created.statusCode, 201);
@@ -166,20 +166,37 @@ test('el rol SQL de la API solo puede insertar el rol predeterminado de operador
   await db.query('BEGIN');
   await db.query(`CREATE ROLE ${role}`);
   await db.query(`GRANT INSERT, UPDATE, DELETE ON users TO ${role}`);
+  await db.query(`GRANT INSERT (mfa_required, mfa_secret_encrypted, mfa_last_counter), UPDATE (mfa_last_counter) ON users TO ${role}`);
+  await db.query(`GRANT INSERT ON auth_sessions TO ${role}`);
   const org = randomUUID();
   await db.query('INSERT INTO organizations(id,name,slug) VALUES ($1,$1::uuid::text,$1::uuid::text)', [org]);
   const grants = await readFile(new URL('../../../deploy/platform-grants.sql', import.meta.url), 'utf8');
   await db.query(grants.replace(/^BEGIN;\s*|\s*COMMIT;\s*$/g, '').replaceAll(':"runtime_role"', role));
   await db.query(`SET LOCAL ROLE ${role}`);
   const result = await db.query(
-    "INSERT INTO users (organization_id,email,display_name,mfa_required) VALUES ($1,$2,'Operador autorizado',true) RETURNING role",
+    "INSERT INTO users (organization_id,email,display_name) VALUES ($1,$2,'Operador autorizado') RETURNING id, role",
     [org, `${org}@example.test`],
   );
   assert.equal(result.rows[0].role, 'operator');
+  assert.equal((await db.query(
+    "INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')",
+    [digest(randomUUID()), result.rows[0].id],
+  )).rowCount, 1);
+  const { rows: [legacyWrites] } = await db.query(`
+    SELECT
+      has_any_column_privilege('auth_sessions', 'UPDATE') AS updates_sessions,
+      has_column_privilege('auth_sessions', 'mfa_verified', 'INSERT') AS inserts_verified,
+      EXISTS (
+        SELECT 1 FROM unnest(ARRAY['mfa_required', 'mfa_secret_encrypted', 'mfa_last_counter']) AS fields(column_name)
+        WHERE has_column_privilege('users', column_name, 'INSERT')
+           OR has_column_privilege('users', column_name, 'UPDATE')
+      ) AS writes_legacy_user_columns
+  `);
+  assert.deepEqual(legacyWrites, { updates_sessions: false, inserts_verified: false, writes_legacy_user_columns: false });
   assert.equal((await db.query('SELECT id FROM organizations WHERE id=$1 FOR SHARE', [org])).rowCount, 1);
   assert.equal((await db.query("UPDATE organizations SET status='disabled', archived_at=now() WHERE id=$1", [org])).rowCount, 1);
   await assert.rejects(
-    db.query("INSERT INTO users (email,display_name,role,mfa_required) VALUES ($1,'Máster inválida','platform_admin',true)", [`master-${org}@example.test`]),
+    db.query("INSERT INTO users (email,display_name,role) VALUES ($1,'Máster inválida','platform_admin')", [`master-${org}@example.test`]),
     { code: '42501' },
   );
 });

@@ -119,8 +119,8 @@ test('lecturas y escrituras respetan roles y organizaciones', async (t) => {
     await app.close();
   });
   await pool.query('INSERT INTO organizations(id,name,slug) VALUES ($1,$1::uuid::text,$1::uuid::text),($2,$2::uuid::text,$2::uuid::text)', [org,other]);
-  await pool.query("INSERT INTO users(id,organization_id,email,display_name,mfa_required,mfa_secret_encrypted) VALUES ($1,$4,$1::uuid::text||'@example.test','Operador',false,NULL),($2,$4,$2::uuid::text||'@example.test','Operador con MFA',true,$6),($3,$5,$3::uuid::text||'@example.test','Externo',false,NULL)", [operator,admin,foreignUser,org,other,'secreto cifrado anterior']);
-  await pool.query("INSERT INTO auth_sessions(token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$3,now()+interval '1 hour',false),($2,$4,now()+interval '1 hour',true)", [tokenHash(operatorToken),tokenHash(adminToken),operator,admin]);
+  await pool.query("INSERT INTO users(id,organization_id,email,display_name) VALUES ($1,$4,$1::uuid::text||'@example.test','Operador'),($2,$4,$2::uuid::text||'@example.test','Segundo operador'),($3,$5,$3::uuid::text||'@example.test','Externo')", [operator,admin,foreignUser,org,other]);
+  await pool.query("INSERT INTO auth_sessions(token_hash,user_id,expires_at) VALUES ($1,$3,now()+interval '1 hour'),($2,$4,now()+interval '1 hour')", [tokenHash(operatorToken),tokenHash(adminToken),operator,admin]);
   await pool.query("INSERT INTO channel_accounts(id,organization_id,display_name,phone_number,connection_type) VALUES ($1,$3,'Local','+5491100080001','whatsapp_web'),($2,$4,'Externo','+5491100080002','whatsapp_web')", [channel,foreignChannel,org,other]);
   await pool.query("INSERT INTO conversations(id,organization_id,channel_account_id,kind,external_id) VALUES ($1,$3,$5,'group','local@g.us'),($2,$4,$6,'group','extranjero@g.us')", [conv,foreignConv,org,other,channel,foreignChannel]);
   const op = authHeader(operatorToken), adm = authHeader(adminToken);
