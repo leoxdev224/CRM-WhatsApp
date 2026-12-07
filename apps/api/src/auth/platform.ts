@@ -1,17 +1,12 @@
-import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { hashPassword } from './password.js';
 
 type Organization = { organizationId: string };
-type Invitation = {
-  id: string; organization_id: string; organization_name: string; email: string;
-};
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 const invalid = { error: 'Datos inválidos' };
 const notFound = { error: 'No encontrado' };
-const unavailable = { error: 'La invitación ya no está disponible. Pedí un enlace nuevo.' };
+const unavailable = { error: 'Las invitaciones ya no están disponibles. Pedile a la cuenta máster que cree tu operador.' };
 
 async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
@@ -30,14 +25,9 @@ async function audit(db: PoolClient, organization: string, actor: string | null,
   await db.query('INSERT INTO security_audit (organization_id,actor_id,action,target_id,http_status) VALUES ($1,$2,$3,$4,$5)', [organization, actor, action, target, status]);
 }
 
-async function lockInvitationEmail(db: PoolClient, email: string) {
-  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 719912348))', [email]);
+function validPassword(password: unknown): password is string {
+  return typeof password === 'string' && password.length >= 8 && password.length <= 1024;
 }
-
-const activeInvitation = `SELECT i.id,i.organization_id,o.name AS organization_name,i.email
-  FROM operator_invitations i JOIN organizations o ON o.id=i.organization_id
-  WHERE i.token_hash=$1 AND i.used_at IS NULL AND i.revoked_at IS NULL
-    AND i.expires_at > clock_timestamp() AND o.status='active'`;
 
 export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, requirePlatformAdmin: preHandlerAsyncHookHandler) {
   const privileged = { preHandler: requirePlatformAdmin };
@@ -89,6 +79,54 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
       WHERE o.id=$1 AND o.archived_at IS NULL AND u.archived_at IS NULL AND u.role='operator' ORDER BY u.display_name,u.id`, [params.organizationId]);
     return { operators: result.rows };
   });
+  app.post<{ Params: Organization }>(`${orgPath}/operators`, privileged, async (request, reply) => {
+    const { organizationId } = request.params;
+    const input = request.body as { displayName?: unknown; email?: unknown; password?: unknown } | null;
+    const displayName = typeof input?.displayName === 'string' ? input.displayName.trim() : '';
+    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
+    if (!uuid.test(organizationId)) return reply.code(404).send(notFound);
+    if (!displayName || displayName.length > 100 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return reply.code(400).send({ error: 'Ingresá un nombre y un correo válido.' });
+    }
+    if (!validPassword(input?.password)) return reply.code(400).send({ error: 'La contraseña debe tener entre 8 y 1024 caracteres.' });
+    const hash = await hashPassword(input.password);
+    const result = await transaction(pool, async (db) => {
+      const organization = await db.query("SELECT 1 FROM organizations WHERE id=$1 AND status='active' AND archived_at IS NULL FOR SHARE", [organizationId]);
+      if (!organization.rowCount) return { status: 404 as const };
+      const { rows: [operator] } = await db.query<{ id: string; display_name: string; email: string; status: string }>(`
+        INSERT INTO users (organization_id,email,display_name,password_hash)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (lower(email)) DO NOTHING RETURNING id,display_name,email,status`,
+        [organizationId, email, displayName, hash],
+      );
+      if (!operator) return { status: 409 as const };
+      await audit(db, organizationId, request.principal!.id, 'platform.operator.create', operator.id, 201);
+      return { status: 201 as const, operator };
+    });
+    if (result.status === 404) return reply.code(404).send(notFound);
+    if (result.status === 409) return reply.code(409).send({ error: 'Ya existe una cuenta con ese correo.' });
+    return reply.code(201).send(result.operator);
+  });
+
+  app.put<{ Params: Organization & { userId: string } }>(`${orgPath}/operators/:userId/password`, privileged, async (request, reply) => {
+    const { organizationId, userId } = request.params;
+    const password = (request.body as { password?: unknown } | null)?.password;
+    if (!uuid.test(organizationId) || !uuid.test(userId)) return reply.code(404).send(notFound);
+    if (!validPassword(password)) return reply.code(400).send({ error: 'La contraseña debe tener entre 8 y 1024 caracteres.' });
+    const hash = await hashPassword(password);
+    const updated = await transaction(pool, async (db) => {
+      const org = await db.query('SELECT 1 FROM organizations WHERE id=$1 AND archived_at IS NULL FOR SHARE', [organizationId]);
+      if (!org.rowCount) return false;
+      const { rows: [result] } = await db.query<{ updated: boolean }>(
+        'SELECT public.set_operator_password($1,$2,$3) AS updated', [organizationId, userId, hash],
+      );
+      if (!result?.updated) return false;
+      await db.query('DELETE FROM auth_sessions WHERE user_id=$1', [userId]);
+      await audit(db, organizationId, request.principal!.id, 'platform.operator.password_reset', userId, 204);
+      return true;
+    });
+    return updated ? reply.code(204).send() : reply.code(404).send(notFound);
+  });
+
   app.patch<{ Params: Organization & { userId: string } }>(`${orgPath}/operators/:userId`, privileged, async (request, reply) => {
     const { organizationId, userId } = request.params;
     const status = (request.body as { status?: unknown } | null)?.status;
@@ -123,95 +161,7 @@ export function registerPlatformRoutes(app: FastifyInstance, pool: Pool, require
     return result === 204 ? reply.code(204).send() : reply.code(404).send(notFound);
   });
 
-  app.get<{ Params: Organization }>(`${orgPath}/invitations`, privileged, async ({ params }, reply) => {
-    if (!uuid.test(params.organizationId)) return reply.code(404).send(notFound);
-    const result = await pool.query(`SELECT id,email,expires_at,
-      CASE WHEN used_at IS NOT NULL THEN 'accepted' WHEN revoked_at IS NOT NULL THEN 'revoked'
-           WHEN expires_at <= now() THEN 'expired' ELSE 'pending' END AS status
-      FROM operator_invitations WHERE organization_id=$1
-        AND EXISTS (SELECT 1 FROM organizations WHERE id=$1 AND archived_at IS NULL) ORDER BY created_at DESC,id`, [params.organizationId]);
-    return { invitations: result.rows };
-  });
-  app.post<{ Params: Organization }>(`${orgPath}/invitations`, privileged, async (request, reply) => {
-    const { organizationId } = request.params;
-    const input = (request.body as { email?: unknown } | null)?.email;
-    const email = typeof input === 'string' ? input.trim().toLowerCase() : '';
-    if (!uuid.test(organizationId)) return reply.code(404).send(notFound);
-    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return reply.code(400).send(invalid);
-    const token = randomBytes(32).toString('hex');
-    const result = await transaction(pool, async (db) => {
-      if (!(await db.query("SELECT 1 FROM organizations WHERE id=$1 AND status='active' FOR SHARE", [organizationId])).rowCount) return 404;
-      await lockInvitationEmail(db, email);
-      if ((await db.query('SELECT 1 FROM users WHERE lower(email)=$1', [email])).rowCount) return 409;
-      const { rows: revoked } = await db.query<{ id: string }>(`UPDATE operator_invitations SET revoked_at=now(),secret_encrypted=NULL
-        WHERE organization_id=$1 AND email=$2 AND used_at IS NULL AND revoked_at IS NULL RETURNING id`, [organizationId, email]);
-      for (const item of revoked) await audit(db, organizationId, request.principal!.id, 'platform.invitation.revoke', item.id, 200);
-      const { rows: [invitation] } = await db.query<{ id: string; expires_at: Date }>(
-        'INSERT INTO operator_invitations (organization_id,email,token_hash) VALUES ($1,$2,$3) RETURNING id,expires_at',
-        [organizationId, email, digest(token)],
-      );
-      await audit(db, organizationId, request.principal!.id, 'platform.invitation.create', invitation!.id, 201);
-      return invitation!;
-    });
-    if (result === 404) return reply.code(404).send(notFound);
-    if (result === 409) return reply.code(409).send({ error: 'Ya existe una cuenta con ese correo.' });
-    return reply.code(201).send({ token, expiresAt: result.expires_at });
-  });
-  app.post<{ Params: Organization & { invitationId: string } }>(`${orgPath}/invitations/:invitationId/revoke`, privileged, async (request, reply) => {
-    const { organizationId, invitationId } = request.params;
-    if (!uuid.test(organizationId) || !uuid.test(invitationId)) return reply.code(404).send(notFound);
-    const revoked = await transaction(pool, async (db) => {
-      const result = await db.query(`UPDATE operator_invitations SET revoked_at=now(),secret_encrypted=NULL
-        WHERE id=$1 AND organization_id=$2 AND used_at IS NULL AND revoked_at IS NULL RETURNING id`, [invitationId, organizationId]);
-      if (!result.rowCount) return false;
-      await audit(db, organizationId, request.principal!.id, 'platform.invitation.revoke', invitationId, 204);
-      return true;
-    });
-    return revoked ? reply.code(204).send() : reply.code(404).send(notFound);
-  });
-
-  app.post('/api/invitations/start', async (request, reply) => {
-    const token = (request.body as { token?: unknown } | null)?.token;
-    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return reply.code(410).send(unavailable);
-    const { rows: [invite] } = await pool.query<Invitation>(activeInvitation, [digest(token)]);
-    if (!invite) return reply.code(410).send(unavailable);
-    return { organization: invite.organization_name, email: invite.email };
-  });
-  app.post('/api/invitations/accept', async (request, reply) => {
-    const body = request.body as { token?: unknown; displayName?: unknown; password?: unknown } | null;
-    if (typeof body?.token !== 'string' || !/^[a-f0-9]{64}$/.test(body.token)) return reply.code(410).send(unavailable);
-    const { token, displayName, password } = body;
-    if (typeof displayName !== 'string' || !displayName.trim() || displayName.length > 100 ||
-        typeof password !== 'string' || password.length < 12 || password.length > 1024) {
-      return reply.code(400).send(invalid);
-    }
-    const result = await transaction(pool, async (db) => {
-      const hashOfToken = digest(token);
-      const { rows: [candidate] } = await db.query<{ email: string; organization_id: string }>('SELECT email,organization_id FROM operator_invitations WHERE token_hash=$1', [hashOfToken]);
-      if (!candidate) return 410;
-      if (!(await db.query("SELECT 1 FROM organizations WHERE id=$1 AND status='active' FOR SHARE", [candidate.organization_id])).rowCount) return 410;
-      // Lock the email before any invite rows so competing links can revoke one another without a deadlock.
-      await lockInvitationEmail(db, candidate.email);
-      const { rows: [invite] } = await db.query<Invitation>(`${activeInvitation} FOR UPDATE OF i`, [hashOfToken]);
-      if (!invite) return 410;
-      const hash = await hashPassword(password);
-      if (!(await db.query('SELECT 1 FROM operator_invitations WHERE id=$1 AND expires_at > clock_timestamp()', [invite.id])).rowCount) return 410;
-      const { rows: [operator] } = await db.query<{ id: string }>(
-        `INSERT INTO users (organization_id,email,display_name,password_hash)
-        VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`,
-        [invite.organization_id, invite.email, displayName.trim(), hash],
-      );
-      if (!operator) return 409;
-      await db.query('UPDATE operator_invitations SET used_at=now(),secret_encrypted=NULL WHERE id=$1', [invite.id]);
-      await audit(db, invite.organization_id, operator.id, 'platform.invitation.accept', invite.id, 201);
-      const { rows: revoked } = await db.query<{ id: string; organization_id: string }>(
-        `UPDATE operator_invitations SET revoked_at=now(),secret_encrypted=NULL
-          WHERE email=$1 AND used_at IS NULL AND revoked_at IS NULL RETURNING id,organization_id`, [invite.email],
-      );
-      for (const other of revoked) await audit(db, other.organization_id, operator.id, 'platform.invitation.revoke', other.id, 200);
-      return 201;
-    });
-    if (result !== 201) return reply.code(410).send(unavailable);
-    return reply.code(201).send({ status: 'active' });
-  });
+  // Los enlaces antiguos deben fallar de forma explícita aun si se abre un frontend en caché.
+  app.post('/api/invitations/start', (_request, reply) => reply.code(410).send(unavailable));
+  app.post('/api/invitations/accept', (_request, reply) => reply.code(410).send(unavailable));
 }

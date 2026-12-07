@@ -315,4 +315,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .platform-row-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .platform-action.platform-action-danger { color: #923934; border-color: #e3c3bf; }
 .platform-action.platform-action-danger:hover:not(:disabled) { background: #fff1ef; }
-.login-form #invitation-password { margin-top: -12px; color: #52675c; }
+.platform-operator-form { flex-wrap: wrap; }
+.platform-password { display: grid; gap: 7px; flex: 1 1 230px; }
+.platform-password label { display: grid; gap: 6px; font-size: 12px; font-weight: 650; }
+.platform-password input { min-height: 38px; padding: 8px 11px; border: 1px solid #c7d8ce; border-radius: 7px; }
+.platform-reset-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; width: 100%; }

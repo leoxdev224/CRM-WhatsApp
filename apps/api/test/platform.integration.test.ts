@@ -48,110 +48,112 @@ test('operadores administran canales propios y la máster solo administra la pla
   assert.equal((await app.inject({ method: 'DELETE', url: `${platform}/${org}`, headers: masterHeaders })).statusCode, 409);
   assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${created.json().id}/disconnect`, headers })).statusCode, 204);
   const chat = await pool.query("INSERT INTO conversations (organization_id,channel_account_id,kind,external_id) VALUES ($1,$2,'group','grupo@g.us') RETURNING id", [org, own]);
-  const pending = await app.inject({ method: 'POST', url: `${platform}/${org}/invitations`, headers: masterHeaders, payload: { email: `${org}@example.test` } });
-  assert.equal(pending.statusCode, 201);
   assert.equal((await app.inject({ method: 'DELETE', url: `${platform}/${org}`, headers: masterHeaders })).statusCode, 204);
   const visible = (await app.inject({ method: 'GET', url: platform, headers: masterHeaders })).json().organizations as { id: string }[];
   assert(!visible.some(row => row.id === org));
   assert(visible.some(row => row.id === otherOrg));
   assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers })).statusCode, 401);
-  assert.equal((await app.inject({ method: 'POST', url: '/api/invitations/start', payload: { token: pending.json().token } })).statusCode, 410);
   assert.equal((await pool.query('SELECT 1 FROM conversations WHERE id=$1', [chat.rows[0].id])).rowCount, 1);
 });
 
-test('la máster invita a un operador que activa su cuenta una sola vez con contraseña', async (t) => {
+test('la máster crea un operador activo y restablece su contraseña dentro de su empresa', async (t) => {
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
   const app = buildApp(pool);
-  const master = randomUUID(), slug = randomUUID();
+  const master = randomUUID(), org = randomUUID(), other = randomUUID();
+  const ownChannel = randomUUID(), otherChannel = randomUUID();
   const masterToken = randomBytes(32).toString('hex');
-  const email = `${slug}@example.test`;
-  let org: string | undefined;
-  const otherOrg = randomUUID();
+  const email = `${org}@example.test`;
+  const password = 'prueba01', replacement = 'prueba02';
+  const headers = authorization(masterToken);
+  const ownPath = `/api/platform/organizations/${org}/operators`;
+  const otherPath = `/api/platform/organizations/${other}/operators`;
+
   t.after(async () => {
-    if (org) {
-      await pool.query('DELETE FROM auth_login_attempts WHERE identity_hash=$1', [digest(email)]);
-      await pool.query('DELETE FROM security_audit WHERE organization_id=ANY($1::uuid[])', [[org, otherOrg]]);
-      await pool.query('DELETE FROM users WHERE organization_id=ANY($1::uuid[])', [[org, otherOrg]]);
-      await pool.query('DELETE FROM organizations WHERE id=ANY($1::uuid[])', [[org, otherOrg]]);
-    }
-    await pool.query('DELETE FROM users WHERE id=$1', [master]);
+    await pool.query('DELETE FROM auth_login_attempts WHERE identity_hash=$1', [digest(email)]);
+    await pool.query('DELETE FROM security_audit WHERE organization_id=ANY($1::uuid[]) OR actor_id=$2', [[org, other], master]);
+    await pool.query('DELETE FROM channel_accounts WHERE organization_id=ANY($1::uuid[])', [[org, other]]);
+    await pool.query('DELETE FROM users WHERE organization_id=ANY($1::uuid[]) OR id=$2', [[org, other], master]);
+    await pool.query('DELETE FROM organizations WHERE id=ANY($1::uuid[])', [[org, other]]);
     await app.close();
   });
-  await pool.query("INSERT INTO users (id,email,display_name,role,mfa_required,mfa_secret_encrypted) VALUES ($1,$2,'Máster','platform_admin',true,'prueba')", [master, `${master}@example.test`]);
-  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',true)", [digest(masterToken), master]);
-  const headers = authorization(masterToken);
-  const created = await app.inject({ method: 'POST', url: '/api/platform/organizations', headers, payload: { name: 'Empresa de prueba', slug } });
+  await pool.query("INSERT INTO organizations (id,name,slug) VALUES ($1,'Empresa propia',$1::uuid::text),($2,'Otra empresa',$2::uuid::text)", [org, other]);
+  await pool.query("INSERT INTO users (id,email,display_name,role) VALUES ($1,$2,'Máster','platform_admin')", [master, `${master}@example.test`]);
+  await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')", [digest(masterToken), master]);
+  await pool.query("INSERT INTO channel_accounts (id,organization_id,display_name,connection_type) VALUES ($1,$2,'Propio','whatsapp_web'),($3,$4,'Ajeno','whatsapp_web')",
+    [ownChannel,org,otherChannel,other]);
+
+  const create = (url: string, credentials: { authorization: string }, emailInput: string, secret: string) =>
+    app.inject({ method: 'POST', url, headers: credentials, payload: { displayName: 'Operador nuevo', email: emailInput, password: secret } });
+  const login = (secret: string) => app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password: secret } });
+  assert.equal((await create(ownPath, headers, email, 'corta')).statusCode, 400);
+  const created = await create(ownPath, headers, ' ' + email.toUpperCase() + ' ', password);
   assert.equal(created.statusCode, 201);
-  org = created.json().id as string;
-  const base = `/api/platform/organizations/${org}`;
-  const issue = () => app.inject({ method: 'POST', url: `${base}/invitations`, headers, payload: { email } });
-  const first = await issue();
-  assert.equal(first.statusCode, 201);
-  const second = await issue();
-  assert.equal(second.statusCode, 201);
-  const start = (token: string) => app.inject({ method: 'POST', url: '/api/invitations/start', payload: { token } });
-  assert.equal((await start(first.json().token)).statusCode, 410);
-  const { token } = second.json();
-  const started = await start(token);
-  assert.equal(started.statusCode, 200);
-  assert.deepEqual(started.json(), { organization: 'Empresa de prueba', email });
-  const password = 'clave ficticia segura para la prueba';
-  const accept = () => app.inject({ method: 'POST', url: '/api/invitations/accept', payload: { token, displayName: 'Operador nuevo', password } });
-  const accepted = await Promise.all([accept(), accept()]);
-  assert.deepEqual(accepted.map(response => response.statusCode).sort(), [201, 410]);
-  assert.equal((await pool.query('SELECT 1 FROM users WHERE lower(email)=$1 AND organization_id=$2', [email, org])).rowCount, 1);
-  assert.equal((await start(token)).statusCode, 410);
-  const loggedIn = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
-  assert.equal(loggedIn.statusCode, 200);
-  const operatorHeaders = authorization(loggedIn.json().token);
-  assert.equal((await app.inject({ method: 'GET', url: '/api/platform/organizations', headers: operatorHeaders })).statusCode, 403);
-  const operators = await app.inject({ method: 'GET', url: `${base}/operators`, headers });
-  assert.equal(operators.json().operators.length, 1);
-  const { id } = operators.json().operators[0];
-  assert.equal((await app.inject({
-    method: 'PATCH', url: `/api/platform/organizations/${randomUUID()}/operators/${id}`, headers, payload: { status: 'disabled' },
-  })).statusCode, 404);
-  for (const status of ['disabled', 'active']) {
-    assert.equal((await app.inject({ method: 'PATCH', url: `${base}/operators/${id}`, headers, payload: { status } })).statusCode, 200);
-    assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: operatorHeaders })).statusCode, 401);
-  }
+  const { id } = created.json();
+  assert.deepEqual(created.json(), { id, email, display_name: 'Operador nuevo', status: 'active' });
+  assert.equal((await create(otherPath, headers, email.toUpperCase(), password)).statusCode, 409);
+  assert.deepEqual((await app.inject({ method: 'GET', url: otherPath, headers })).json(), { operators: [] });
 
-  await pool.query("INSERT INTO organizations (id,name,slug) VALUES ($1,'Otra empresa',$1::uuid::text)", [otherOrg]);
-  const sharedEmail = `shared-${email}`;
-  const tokens = await Promise.all([org, otherOrg].map(async orgId => {
-    const issued = await app.inject({
-      method: 'POST', url: `/api/platform/organizations/${orgId}/invitations`, headers, payload: { email: sharedEmail },
-    });
-    assert.equal(issued.statusCode, 201);
-    return issued.json().token as string;
-  }));
-  const responses = await Promise.all(tokens.map(value => app.inject({
-    method: 'POST', url: '/api/invitations/accept',
-    payload: { token: value, displayName: 'Operador de una empresa', password },
-  })));
-  assert.deepEqual(responses.map(response => response.statusCode).sort(), [201, 410]);
-  for (const value of tokens) assert.equal((await start(value)).statusCode, 410);
-  assert.equal((await pool.query('SELECT 1 FROM users WHERE lower(email)=$1', [sharedEmail])).rowCount, 1);
+  const session = await login(password);
+  assert.equal(session.statusCode, 200);
+  const operatorHeaders = authorization(session.json().token);
+  assert.equal(session.json().user.organizationId, org);
+  assert.equal((await create(ownPath, operatorHeaders, `nuevo-${email}`, password)).statusCode, 403);
+  assert.deepEqual((await app.inject({ method: 'GET', url: '/api/channels', headers: operatorHeaders })).json().channels.map((row: { id: string }) => row.id), [ownChannel]);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/channels/${otherChannel}/connection`, headers: operatorHeaders })).statusCode, 404);
 
-  const expiring = await app.inject({ method: 'POST', url: `${base}/invitations`, headers, payload: { email: `expired-${email}` } });
-  const expiringToken = expiring.json().token as string;
-  assert.equal((await app.inject({
-    method: 'POST', url: '/api/invitations/accept', payload: { token: expiringToken, displayName: 'Prueba', password: 'corta' },
-  })).statusCode, 400);
-  await pool.query("UPDATE operator_invitations SET expires_at=now()-interval '1 second' WHERE token_hash=$1", [digest(expiringToken)]);
-  assert.equal((await start(expiringToken)).statusCode, 410);
-  assert.equal((await app.inject({
-    method: 'POST', url: '/api/invitations/accept', payload: { token: expiringToken, displayName: 'Prueba', password },
-  })).statusCode, 410);
+  const reset = (path: string, credentials: { authorization: string }, secret: string) =>
+    app.inject({ method: 'PUT', url: `${path}/${id}/password`, headers: credentials, payload: { password: secret } });
+  assert.equal((await reset(ownPath, operatorHeaders, replacement)).statusCode, 403);
+  assert.equal((await reset(otherPath, headers, replacement)).statusCode, 404);
+  assert.equal((await reset(ownPath, headers, 'corta')).statusCode, 400);
+  assert.equal((await reset(ownPath, headers, replacement)).statusCode, 204);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: operatorHeaders })).statusCode, 401);
+  assert.equal((await login(password)).statusCode, 401);
+  assert.equal((await login(replacement)).statusCode, 200);
 
-  const operatorPath = `${base}/operators/${id}`;
+  const operatorPath = `${ownPath}/${id}`;
+  const status = (value: string) => app.inject({ method: 'PATCH', url: operatorPath, headers, payload: { status: value } });
   assert.equal((await app.inject({ method: 'DELETE', url: operatorPath, headers })).statusCode, 409);
-  assert.equal((await app.inject({ method: 'PATCH', url: operatorPath, headers, payload: { status: 'disabled' } })).statusCode, 200);
+  assert.equal((await status('disabled')).statusCode, 200);
+  assert.equal((await login(replacement)).statusCode, 401);
+  assert.equal((await status('active')).statusCode, 200);
+  assert.equal((await login(replacement)).statusCode, 200);
+  assert.equal((await status('disabled')).statusCode, 200);
   assert.equal((await app.inject({ method: 'DELETE', url: operatorPath, headers })).statusCode, 204);
-  const remaining = (await app.inject({ method: 'GET', url: `${base}/operators`, headers })).json().operators as { id: string }[];
-  assert(!remaining.some(row => row.id === id));
-  assert.equal((await app.inject({ method: 'PATCH', url: operatorPath, headers, payload: { status: 'active' } })).statusCode, 404);
-  assert.equal((await pool.query('SELECT 1 FROM users WHERE id=$1 AND archived_at IS NOT NULL', [id])).rowCount, 1);
+  assert.deepEqual((await app.inject({ method: 'GET', url: ownPath, headers })).json().operators, []);
+  assert.equal((await reset(ownPath, headers, replacement)).statusCode, 404);
+  for (const path of ['start', 'accept']) {
+    assert.equal((await app.inject({ method: 'POST', url: `/api/invitations/${path}`, payload: { token: 'a'.repeat(64) } })).statusCode, 410);
+  }
+  const { rows } = await pool.query("SELECT action FROM security_audit WHERE target_id=$1 AND action IN ('platform.operator.create','platform.operator.password_reset') ORDER BY id", [id]);
+  assert.deepEqual(rows.map(row => row.action), ['platform.operator.create', 'platform.operator.password_reset']);
+});
+
+test('la migración revoca las invitaciones pendientes y conserva los registros anteriores', async () => {
+  const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE TEMP TABLE operator_invitations (
+      email text, secret_encrypted text, used_at timestamptz, revoked_at timestamptz, expires_at timestamptz
+    )`);
+    await client.query(`INSERT INTO operator_invitations VALUES
+      ('pendiente','anterior',NULL,NULL,now()+interval '1 day'),
+      ('aceptada',NULL,now(),NULL,now()+interval '1 day'),
+      ('expirada','anterior',NULL,NULL,now()-interval '1 day')`);
+    const migration = await readFile(new URL('../db/migrations/019_operator_credentials.sql', import.meta.url), 'utf8');
+    await client.query(migration.slice(0, migration.indexOf(';') + 1));
+    const { rows } = await client.query('SELECT email,secret_encrypted,revoked_at IS NOT NULL AS revoked FROM operator_invitations ORDER BY email');
+    assert.deepEqual(rows, [
+      { email: 'aceptada', secret_encrypted: null, revoked: false },
+      { email: 'expirada', secret_encrypted: 'anterior', revoked: false },
+      { email: 'pendiente', secret_encrypted: null, revoked: true },
+    ]);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
 });
 
 test('el rol SQL de la API solo puede insertar el rol predeterminado de operador', async (t) => {
@@ -172,10 +174,15 @@ test('el rol SQL de la API solo puede insertar el rol predeterminado de operador
   await db.query(grants.replace(/^BEGIN;\s*|\s*COMMIT;\s*$/g, '').replaceAll(':"runtime_role"', role));
   await db.query(`SET LOCAL ROLE ${role}`);
   const result = await db.query(
-    "INSERT INTO users (organization_id,email,display_name,mfa_required) VALUES ($1,$2,'Operador autorizado',true) RETURNING role",
+    "INSERT INTO users (organization_id,email,display_name,mfa_required) VALUES ($1,$2,'Operador autorizado',true) RETURNING id, role",
     [org, `${org}@example.test`],
   );
   assert.equal(result.rows[0].role, 'operator');
+  const { rows: [writes] } = await db.query(`SELECT
+    public.set_operator_password($1,$2,'hash de prueba') AS updated,
+    has_column_privilege('users','password_hash','UPDATE') AS can_write_directly`, [org, result.rows[0].id]);
+  assert.deepEqual(writes, { updated: true, can_write_directly: false });
+  assert.equal((await db.query("SELECT public.set_operator_password(gen_random_uuid(),$1,'otro hash') AS updated", [result.rows[0].id])).rows[0].updated, false);
   assert.equal((await db.query('SELECT id FROM organizations WHERE id=$1 FOR SHARE', [org])).rowCount, 1);
   assert.equal((await db.query("UPDATE organizations SET status='disabled', archived_at=now() WHERE id=$1", [org])).rowCount, 1);
   await assert.rejects(

@@ -11,6 +11,7 @@ REVOKE INSERT (role), UPDATE (role, organization_id, mfa_required, password_hash
 GRANT INSERT (organization_id, email, display_name, password_hash, mfa_required, mfa_secret_encrypted, mfa_last_counter)
   ON users TO :"runtime_role";
 GRANT UPDATE (status, mfa_last_counter, archived_at) ON users TO :"runtime_role";
+GRANT EXECUTE ON FUNCTION public.set_operator_password(UUID, UUID, TEXT) TO :"runtime_role";
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON auth_login_attempts TO :"runtime_role";
 GRANT SELECT, INSERT, DELETE ON auth_sessions TO :"runtime_role";
