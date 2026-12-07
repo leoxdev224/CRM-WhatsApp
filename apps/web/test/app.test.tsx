@@ -6,6 +6,8 @@ import { Channels, ChannelList } from '../src/Channels.js';
 import { CreateOperatorForm } from '../src/Platform.js';
 import { ConversationList } from '../src/Inbox.js';
 import { MessageList } from '../src/Chat.js';
+import { QuickReplies } from '../src/QuickReplies.js';
+import { insertQuickReply, matchQuickReplies, quickReplyRange } from '../src/quick-replies.js';
 
 test('la pantalla inicial muestra el formulario de acceso', () => {
   const html = renderToStaticMarkup(<App />);
@@ -79,4 +81,28 @@ test('Canales muestra la alerta de IP, QR vencido y nueva vinculación', () => {
   assert.match(html, /203[.]0[.]113[.]10.*203[.]0[.]113[.]20/);
   assert.match(html, /2026-12-06T20:30:00Z/);
   assert.match(html, /Sticky de 120 min/);
+});
+
+test('Mensajes rápidos está disponible para el operador y la máster', () => {
+  const props = { token: 'prueba', name: 'Usuario', onLogout() {} };
+  for (const role of ['operator', 'platform_admin']) {
+    const html = renderToStaticMarkup(<Workspace {...props} role={role} />);
+    assert.match(html, /Mensajes rápidos/);
+  }
+  assert.match(renderToStaticMarkup(<QuickReplies token="prueba" master={false} />), /Nuevo comando/);
+});
+
+test('el buscador usa texto sin acentos ni mayúsculas y excluye comandos inactivos', () => {
+  const draft = 'Antes /Équipo después';
+  const range = quickReplyRange(draft, 9, 9)!;
+  assert.equal(range.query, 'Éq');
+  assert.equal(quickReplyRange('https://example.test', 7, 7), null);
+  const message = 'Hola 👋\nSegunda línea';
+  assert.equal(insertQuickReply(draft, range, message), 'Antes ' + message + ' después');
+  const commands = [
+    { id: 'uno', name: 'Equipo', command: '/equipo', message, active: true },
+    { id: 'dos', name: 'Escuela', command: '/escuela', message, active: false },
+    { id: 'tres', name: 'Colegio', command: '/colégio', message, active: true },
+  ];
+  assert.deepEqual(matchQuickReplies(commands, 'É').map(item => item.id), ['uno','tres']);
 });

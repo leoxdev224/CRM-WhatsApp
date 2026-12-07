@@ -8,7 +8,7 @@ const invalid = { error: 'Datos inválidos' };
 const notFound = { error: 'No encontrado' };
 const unavailable = { error: 'Las invitaciones ya no están disponibles. Pedile a la cuenta máster que cree tu operador.' };
 
-async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -21,7 +21,7 @@ async function transaction<T>(pool: Pool, work: (client: PoolClient) => Promise<
   } finally { client.release(); }
 }
 
-async function audit(db: PoolClient, organization: string, actor: string | null, action: string, target: string, status: number) {
+export async function audit(db: PoolClient, organization: string, actor: string | null, action: string, target: string, status: number) {
   await db.query('INSERT INTO security_audit (organization_id,actor_id,action,target_id,http_status) VALUES ($1,$2,$3,$4,$5)', [organization, actor, action, target, status]);
 }
 

@@ -321,3 +321,28 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .platform-password label { display: grid; gap: 6px; font-size: 12px; font-weight: 650; }
 .platform-password input { min-height: 38px; padding: 8px 11px; border: 1px solid #c7d8ce; border-radius: 7px; }
 .platform-reset-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; width: 100%; }
+
+.quick-replies { max-width: 1180px; margin: 0 auto; }
+.quick-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 0 0 18px; }
+.quick-heading h1 { margin: 0; }
+.quick-table-wrap { overflow-x: auto; }
+.quick-table { border-collapse: collapse; width: 100%; text-align: left; font-size: 14px; }
+.quick-table th, .quick-table td { padding: 12px 9px; border-bottom: 1px solid #e7ede8; vertical-align: middle; }
+.quick-table thead th { color: #52675c; font-size: 12px; }
+.quick-table code, .chat-quick-replies strong { color: #145942; }
+.quick-preview { display: block; max-width: clamp(110px, 24vw, 320px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.quick-status { display: inline-block; border-radius: 8px; padding: 4px 7px; background: #edf0ed; color: #52675c; font-size: 12px; }
+.quick-status[data-active='true'] { background: #dcefe1; color: #205b3c; }
+.quick-dialog h2 { margin: 0 0 16px; }
+.quick-form { display: grid; gap: 12px; }
+.quick-form label { display: grid; gap: 5px; font-weight: 650; font-size: 13px; }
+.quick-form input, .quick-form select, .quick-form textarea { min-height: 40px; width: 100%; border: 1px solid #c7d8ce; border-radius: 8px; padding: 8px 10px; background: white; }
+.quick-form textarea { resize: vertical; }
+.chat-reply-area { position: relative; }
+.chat-quick-replies { position: absolute; bottom: calc(100% + 4px); left: 12px; right: 12px; z-index: 2; background: white; border: 1px solid #c7d8ce; border-radius: 10px; box-shadow: 0 4px 18px #193a2620; }
+.chat-quick-replies ul { list-style: none; margin: 0; padding: 4px; max-height: min(34vh, 235px); overflow: auto; }
+.chat-quick-replies ul:empty { display: none; }
+.chat-quick-replies li { display: grid; gap: 2px; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+.chat-quick-replies li:hover, .chat-quick-replies [aria-selected='true'] { background: #e5f3e9; }
+.chat-quick-replies li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #52675c; font-size: 13px; }
+.chat-quick-replies p { padding: 8px 10px; margin: 0; font-size: 13px; }

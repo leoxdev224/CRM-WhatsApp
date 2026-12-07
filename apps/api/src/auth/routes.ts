@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
 import { registerPlatformRoutes } from './platform.js';
+import { registerQuickReplyRoutes } from './quick-replies.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
@@ -116,6 +117,7 @@ export function registerAuth(app: FastifyInstance, pool: Pool, whatsapp: WhatsAp
     if (!reply.sent && request.principal?.role !== 'platform_admin') await reply.code(403).send({ error: 'Permiso denegado' });
   }
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
+  registerQuickReplyRoutes(app, pool, requireOperator, requirePlatformAdmin);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [digest(sessionToken(request)!)]);
