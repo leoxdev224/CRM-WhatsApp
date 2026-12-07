@@ -66,3 +66,17 @@ test('canales muestra cada línea una vez con su estado y opciones avanzadas', (
   assert.match(html, /<summary>Configuración avanzada<\/summary>/);
   assert.match(renderToStaticMarkup(<Channels token="prueba" />), /WhatsApp de tu empresa/);
 });
+
+test('Canales muestra la alerta de IP, QR vencido y nueva vinculación', () => {
+  const html = renderToStaticMarkup(<ChannelList settings={{ token: 'prueba', refresh() {} }} onPair={() => {}} channels={[
+    { id: '1', phone_number: null, display_name: 'Primera', connection_type: 'whatsapp_web', connection_status: 'qr_expired',
+      proxy_label: 'socks5://gw.dataimpulse.com:10001', proxy_sticky_port: 10001,
+      proxy_previous_ip: '203.0.113.10', proxy_changed_ip: '203.0.113.20', proxy_ip_changed_at: '2026-12-06T20:30:00Z' },
+    { id: '2', phone_number: null, display_name: 'Segunda', connection_type: 'whatsapp_web', connection_status: 'needs_new_qr' },
+  ]} />);
+  assert.match(html, /QR vencido/);
+  assert.match(html, /Necesita nuevo QR/);
+  assert.match(html, /203[.]0[.]113[.]10.*203[.]0[.]113[.]20/);
+  assert.match(html, /2026-12-06T20:30:00Z/);
+  assert.match(html, /Sticky de 120 min/);
+});

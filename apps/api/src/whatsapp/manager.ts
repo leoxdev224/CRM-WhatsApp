@@ -6,18 +6,20 @@ import { createAuthStore } from './store.js';
 import { claimAccount } from './claim.js';
 import type { WhatsAppIngestion } from './ingestion.js';
 import type { WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
-import { checkExitIp, closeProxyAgents, createProxyAgents, decryptProxy } from './proxy.js';
+import { checkExitIp, closeProxyAgents, createProxyAgents, dataImpulseStickyProxy, decryptProxy, proxyIpChangeAssignments } from './proxy.js';
 import type { ProxyAgents } from './proxy.js';
 import { resolveWhatsAppWebVersion } from './version.js';
 
-type Entry = { socket?: WASocket; qr: string | null; qrAt: number; state: 'starting' | 'qr' | 'connected' | 'disconnected' | 'duplicate' | 'duplicate_cleanup_failed'; saving: Promise<void>; claiming?: Promise<void>; proxy?: ProxyAgents };
+type Entry = { socket?: WASocket; qr: string | null; qrAt: number; state: 'starting' | 'qr' | 'connected' | 'disconnected' | 'duplicate' | 'duplicate_cleanup_failed'; saving: Promise<void>; claiming?: Promise<void>; proxy?: ProxyAgents; qrTimer?: NodeJS.Timeout; proxyTimer?: NodeJS.Timeout; closeRecorded?: boolean };
 
 /** Estado de red de un canal que sobrevive entre reconexiones. Sin credenciales. */
-type Health = { exitIp: string | null; reconnects: number; attempt: number; lastError: string | null; lastConnectedAt: number | null; nextRetryAt: number | null; timer?: NodeJS.Timeout };
+type Health = { exitIp: string | null; reconnects: number; attempt: number; lastError: string | null; lastConnectedAt: number | null; nextRetryAt: number | null; terminalState?: 'qr_expired' | 'needs_new_qr'; timer?: NodeJS.Timeout };
 
 /** Cortes de red que justifican reintentar solos. Se excluyen cierre de sesión, sesión reemplazada y bloqueo. */
-const RETRYABLE = new Set<number>([DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.unavailableService, DisconnectReason.badSession]);
+const RETRYABLE = new Set<number>([DisconnectReason.connectionClosed, DisconnectReason.connectionLost, DisconnectReason.unavailableService]);
 const RETRY_DELAYS_MS = [5_000, 30_000, 120_000, 600_000];
+const PAIRING_TIMEOUT_MS = 180_000;
+const PROXY_CHECK_INTERVAL_MS = 300_000;
 const SESSION_LOCK_KEY = 842024005;
 
 export class WhatsAppManager {
@@ -27,13 +29,19 @@ export class WhatsAppManager {
   private closing = false;
   private lock: PoolClient | null = null;
   private locking: Promise<void> | null = null;
-  constructor(private pool: Pool, private ingestion?: WhatsAppIngestion, private reportError: (code: string) => void = () => {}) {}
+  constructor(
+    private pool: Pool,
+    private ingestion?: WhatsAppIngestion,
+    private reportError: (code: string) => void = () => {},
+    private network: { makeSocket: typeof makeWASocket; resolveVersion: typeof resolveWhatsAppWebVersion; checkIp?: typeof checkExitIp } =
+      { makeSocket: makeWASocket, resolveVersion: resolveWhatsAppWebVersion },
+  ) {}
 
   get(id: string) {
     const entry = this.entries.get(id);
     const health = this.health.get(id);
     return {
-      state: entry?.state ?? 'disconnected',
+      state: entry?.state ?? health?.terminalState ?? 'disconnected',
       qr: entry && Date.now() - entry.qrAt < 60000 ? entry.qr : null,
       exitIp: health?.exitIp ?? null,
       reconnects: health?.reconnects ?? 0,
@@ -71,6 +79,22 @@ export class WhatsAppManager {
     health.timer.unref();
   }
 
+  private stopTimers(entry: Entry) {
+    clearTimeout(entry.qrTimer);
+    clearInterval(entry.proxyTimer);
+  }
+
+  private async recordClose(id: string, entry: Entry, reason: string, code?: number) {
+    if (entry.closeRecorded) return;
+    entry.closeRecorded = true;
+    try {
+      await this.pool.query(`INSERT INTO whatsapp_connection_closes (channel_account_id,organization_id,reason,provider_code)
+        SELECT id,organization_id,$2,$3 FROM channel_accounts WHERE id=$1`, [id, reason, code ?? null]);
+    } catch {
+      this.reportError('whatsapp_connection_close_write_failed');
+    }
+  }
+
   async sendText(id: string, jid: string, text: string, messageId: string) {
     const entry = this.entries.get(id);
     if (!entry?.socket || entry.state !== 'connected') throw new Error('Canal desconectado');
@@ -88,9 +112,14 @@ export class WhatsAppManager {
         client.on('error', () => {
           if (this.lock !== client) return;
           this.lock = null;
-          const active = [...this.entries.values()];
+          const active = [...this.entries];
           this.entries.clear();
-          for (const entry of active) { void entry.socket?.end(new Error('Se perdió la coordinación de sesiones')).catch(() => {}); void closeProxyAgents(entry.proxy); }
+          for (const [id, entry] of active) {
+            this.stopTimers(entry);
+            if (entry.socket) void this.recordClose(id, entry, 'coordination_lost');
+            void entry.socket?.end(new Error('Se perdió la coordinación de sesiones')).catch(() => {});
+            void closeProxyAgents(entry.proxy);
+          }
           client.release(true);
         });
       } catch (error) { client.release(); throw error; }
@@ -102,28 +131,51 @@ export class WhatsAppManager {
    * Carga el proxy del canal y verifica la IP de salida antes de conectar.
    * Falla cerrado: si el canal tiene proxy y no responde, no se conecta por la IP del servidor.
    */
-  private async prepareProxy(id: string): Promise<ProxyAgents | undefined> {
+  private async prepareProxy(id: string, entry: Entry): Promise<ProxyAgents | undefined> {
     const health = this.healthOf(id);
     const row = await this.pool.query<{ proxy_encrypted: string | null; proxy_exit_ip: string | null }>('SELECT proxy_encrypted, proxy_exit_ip FROM channel_accounts WHERE id=$1', [id]);
-    const encrypted = row.rows[0]?.proxy_encrypted;
+    const { proxy_encrypted: encrypted, proxy_exit_ip: previousIp } = row.rows[0] ?? {};
     if (!encrypted) { health.exitIp = null; return undefined; }
     let agents: ProxyAgents | undefined;
     try {
-      agents = createProxyAgents(decryptProxy(encrypted, id));
-      const ip = await checkExitIp(agents);
-      if (row.rows[0]?.proxy_exit_ip && row.rows[0].proxy_exit_ip !== ip) this.reportError('whatsapp_proxy_ip_changed');
-      await this.pool.query('UPDATE channel_accounts SET proxy_exit_ip=$2, proxy_checked_at=now() WHERE id=$1', [id, ip]);
-      health.exitIp = ip; health.lastError = null;
+      const config = decryptProxy(encrypted, id);
+      const assigned = createProxyAgents(dataImpulseStickyProxy(config) ?? config);
+      agents = assigned;
+      const check = async () => {
+        const ip = await (this.network.checkIp ?? checkExitIp)(assigned);
+        if (this.entries.get(id) !== entry) return;
+        const previous = health.exitIp ?? previousIp;
+        await this.pool.query(`UPDATE channel_accounts SET ${proxyIpChangeAssignments}
+          WHERE id=$1 AND proxy_encrypted=$3`, [id, ip, encrypted]);
+        if (previous && previous !== ip) this.reportError('whatsapp_proxy_ip_changed');
+        health.exitIp = ip;
+        if (health.lastError === 'proxy_unavailable') health.lastError = null;
+      };
+      await check();
+      if (this.entries.get(id) === entry) {
+        entry.proxyTimer = setInterval(() => {
+          if (entry.state !== 'connected') return;
+          void check().catch(() => {
+            if (this.entries.get(id) !== entry) return;
+            health.lastError = 'proxy_unavailable';
+            this.reportError('whatsapp_proxy_unavailable');
+          });
+        }, PROXY_CHECK_INTERVAL_MS);
+        entry.proxyTimer.unref();
+      }
       return agents;
     } catch (error) {
       await closeProxyAgents(agents);
-      health.lastError = 'proxy_unavailable';
-      this.reportError('whatsapp_proxy_unavailable');
+      if (this.entries.get(id) === entry) {
+        health.lastError = 'proxy_unavailable';
+        this.reportError('whatsapp_proxy_unavailable');
+      }
       throw error;
     }
   }
 
   async start(id: string) {
+    if (this.closing) return;
     const previous = this.entries.get(id);
     if (previous?.state === 'duplicate_cleanup_failed') throw new Error('La sesión duplicada necesita revisión.');
     if (previous?.state === 'duplicate') this.entries.delete(id);
@@ -132,16 +184,44 @@ export class WhatsAppManager {
     this.cancelRetry(id);
     const entry: Entry = { qr: null, qrAt: 0, state: 'starting', saving: Promise.resolve() };
     this.entries.set(id, entry);
+    const health = this.healthOf(id);
+    health.terminalState = undefined;
+    let linked = false;
+    entry.qrTimer = setTimeout(() => {
+      if (this.entries.get(id) !== entry) return;
+      this.entries.delete(id);
+      this.stopTimers(entry);
+      if (!linked || entry.state === 'qr') health.terminalState = 'qr_expired';
+      health.lastError = health.terminalState ?? 'connection_timeout';
+      const settling = (async () => {
+        await this.recordClose(id, entry, health.lastError!);
+        await entry.socket?.end(undefined).catch(() => {});
+        await entry.saving.catch(() => {});
+        await closeProxyAgents(entry.proxy);
+      })().finally(() => {
+        this.closingEntries.delete(id);
+        if (!health.terminalState && this.health.get(id) === health) this.scheduleRetry(id);
+      });
+      this.closingEntries.set(id, settling);
+    }, PAIRING_TIMEOUT_MS);
+    entry.qrTimer.unref();
     try {
       await this.closingEntries.get(id);
       await this.ensureLock();
-      entry.proxy = await this.prepareProxy(id);
+      entry.proxy = await this.prepareProxy(id, entry);
       if (this.entries.get(id) !== entry) { await closeProxyAgents(entry.proxy); return; }
       const auth = await createAuthStore(this.pool, id);
-      const version = await resolveWhatsAppWebVersion(entry.proxy?.dispatcher);
+      linked = Boolean(auth.state.creds.me);
+      const version = await this.network.resolveVersion(entry.proxy?.dispatcher);
       if (this.entries.get(id) !== entry) return;
-      const socket = makeWASocket({
-        auth: auth.state, logger: pino({ level: 'silent' }), syncFullHistory: false,
+      // Baileys puede incluir números o material de sesión en sus argumentos.
+      // Se conserva el nivel y el canal sin reenviar el contenido ni bindings del proveedor.
+      const channelLogger = pino({ level: 'warn' }).child({ channelId: id });
+      const logger = pino({ level: 'warn', hooks: { logMethod(_args, _method, level) {
+        channelLogger[level >= 50 ? 'error' : 'warn']('Evento de Baileys');
+      } } });
+      const socket = this.network.makeSocket({
+        auth: auth.state, logger, syncFullHistory: false, qrTimeout: 60_000,
         ...(version ? { version } : {}),
         // Con proxy, los tres caminos de red salen por él: WebSocket, subida de media y fetch (media, app-state, historial).
         ...(entry.proxy ? { agent: entry.proxy.agent, fetchAgent: entry.proxy.fetchAgent, options: { dispatcher: entry.proxy.dispatcher } as RequestInit } : {}),
@@ -171,6 +251,7 @@ export class WhatsAppManager {
         if (this.entries.get(id) !== entry) return;
         if (update.qr) { entry.qr = update.qr; entry.qrAt = Date.now(); entry.state = 'qr'; }
         if (update.connection === 'open') {
+          clearTimeout(entry.qrTimer);
           entry.qr = null; entry.state = 'starting';
           const jid = socket.user?.id ? jidNormalizedUser(socket.user.id) : '';
           const digits = jid.endsWith('@s.whatsapp.net') ? jid.split('@')[0] : '';
@@ -192,32 +273,46 @@ export class WhatsAppManager {
           });
         }
         if (update.connection === 'close') {
-          if (entry.state === 'duplicate' || entry.state === 'duplicate_cleanup_failed') return;
+          const rawCode = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+          const code = Number.isInteger(rawCode) ? rawCode : undefined;
+          const revoked = code === DisconnectReason.loggedOut || code === DisconnectReason.badSession;
+          const reason = revoked ? 'session_revoked' : code === undefined ? 'disconnect_unknown' : `disconnect_${code}`;
+          if (entry.state === 'duplicate' || entry.state === 'duplicate_cleanup_failed') {
+            this.stopTimers(entry);
+            void this.recordClose(id, entry, reason, code);
+            return;
+          }
           const wasLinked = Boolean(auth.state.creds.me);
+          this.stopTimers(entry);
           entry.qr = null; entry.state = 'disconnected';
           this.entries.delete(id);
-          void closeProxyAgents(entry.proxy);
-          const code = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
           const health = this.healthOf(id);
-          health.lastError = code ? `disconnect_${code}` : 'disconnect_unknown';
-          const settling = Promise.all([entry.saving, entry.claiming]).then(async () => {
+          health.lastError = reason;
+          if (revoked) health.terminalState = 'needs_new_qr';
+          const settling = Promise.all([
+            this.recordClose(id, entry, reason, code), entry.saving, entry.claiming, closeProxyAgents(entry.proxy),
+          ]).then(async () => {
             if (code === DisconnectReason.restartRequired) return;
-            if (code === DisconnectReason.loggedOut) await this.pool.query('DELETE FROM whatsapp_auth_state WHERE channel_account_id=$1', [id]);
-            await this.pool.query("UPDATE channel_accounts SET connection_status=$2 WHERE id=$1 AND connection_status <> 'revoked'", [id, code === DisconnectReason.loggedOut ? 'revoked' : 'disconnected']);
-          }).catch(() => {}).finally(() => {
+            if (revoked) {
+              await this.pool.query('DELETE FROM whatsapp_auth_state WHERE channel_account_id=$1', [id]);
+              await this.pool.query("UPDATE channel_accounts SET connection_status='revoked', needs_new_qr=true WHERE id=$1", [id]);
+            } else {
+              await this.pool.query("UPDATE channel_accounts SET connection_status='disconnected' WHERE id=$1 AND connection_status <> 'revoked'", [id]);
+            }
+          }).catch(() => this.reportError('whatsapp_disconnect_state_write_failed')).finally(() => {
             this.closingEntries.delete(id);
             if (this.closing || this.entries.has(id) || this.health.get(id) !== health) return;
             if (code === DisconnectReason.restartRequired) {
               void this.start(id).catch(() => { if (this.health.get(id) === health) this.scheduleRetry(id); });
               return;
             }
-            // Solo se reintenta si el número ya estaba vinculado y el corte fue de red.
-            if (wasLinked && code !== undefined && RETRYABLE.has(code)) this.scheduleRetry(id);
+            if (wasLinked && (code === undefined || RETRYABLE.has(code))) this.scheduleRetry(id);
           });
           this.closingEntries.set(id, settling);
         }
       });
     } catch (error) {
+      this.stopTimers(entry);
       if (this.entries.get(id) === entry) this.entries.delete(id);
       await closeProxyAgents(entry.proxy);
       throw error;
@@ -234,6 +329,8 @@ export class WhatsAppManager {
       await this.closingEntries.get(id);
       let remoteRequested = false;
       if (entry?.socket) {
+        this.stopTimers(entry);
+        await this.recordClose(id, entry, 'operator_unlink');
         try {
           await entry.socket.logout();
           remoteRequested = true;
@@ -248,7 +345,7 @@ export class WhatsAppManager {
       // Una baja sin sockets propios toma el mismo bloqueo solo durante esta consulta.
       const lock = this.lock ? 'SELECT 1' : `SELECT pg_advisory_xact_lock(${SESSION_LOCK_KEY})`;
       const result = await this.pool.query(`WITH ownership AS MATERIALIZED (${lock}), revoked AS (
-        UPDATE channel_accounts SET connection_status='revoked', phone_number=NULL, provider_account_id=NULL, connected_at=NULL
+        UPDATE channel_accounts SET connection_status='revoked', needs_new_qr=false, phone_number=NULL, provider_account_id=NULL, connected_at=NULL
         FROM ownership WHERE id=$1 AND connection_type='whatsapp_web' RETURNING id
       ), cleared AS (
         DELETE FROM whatsapp_auth_state USING revoked WHERE channel_account_id=revoked.id
@@ -267,9 +364,15 @@ export class WhatsAppManager {
   async close() {
     this.closing = true;
     for (const id of this.health.keys()) this.cancelRetry(id);
-    const entries = [...this.entries.values()];
+    const entries = [...this.entries];
     this.entries.clear();
-    for (const entry of entries) { await entry.socket?.end(undefined); await Promise.all([entry.saving, entry.claiming]); await closeProxyAgents(entry.proxy); }
+    for (const [id, entry] of entries) {
+      this.stopTimers(entry);
+      if (entry.socket) await this.recordClose(id, entry, 'service_shutdown');
+      await entry.socket?.end(undefined);
+      await Promise.all([entry.saving, entry.claiming]);
+      await closeProxyAgents(entry.proxy);
+    }
     await Promise.all(this.closingEntries.values());
     if (this.lock) { await this.lock.query('SELECT pg_advisory_unlock($1)', [SESSION_LOCK_KEY]); this.lock.release(); this.lock = null; }
   }

@@ -29,6 +29,22 @@ export function parseProxyUrl(value: string): ProxyConfig | null {
   };
 }
 
+/** Los puertos persistentes de la pasarela DataImpulse usan su propio TTL. */
+export function dataImpulseStickyProxy(config: ProxyConfig, port = config.port): ProxyConfig | null {
+  if (config.host !== 'gw.dataimpulse.com' || !Number.isInteger(port) || port < 10_000 || port > 20_000) return null;
+  const [login, ...suffix] = config.username.split('__');
+  if (!login) return null;
+  const options = suffix.join('__').split(';').filter((option) => option && !/^(?:sessid|sessttl)[.]/i.test(option));
+  return { ...config, port, username: login + '__' + [...options, 'sessttl.120'].join(';') };
+}
+
+/** $2 es la IP verificada. PostgreSQL evalúa todas las asignaciones sobre la fila anterior. */
+export const proxyIpChangeAssignments = `
+  proxy_previous_ip=CASE WHEN proxy_exit_ip IS NOT NULL AND proxy_exit_ip <> $2 THEN proxy_exit_ip ELSE proxy_previous_ip END,
+  proxy_changed_ip=CASE WHEN proxy_exit_ip IS NOT NULL AND proxy_exit_ip <> $2 THEN $2 ELSE proxy_changed_ip END,
+  proxy_ip_changed_at=CASE WHEN proxy_exit_ip IS NOT NULL AND proxy_exit_ip <> $2 THEN now() ELSE proxy_ip_changed_at END,
+  proxy_exit_ip=$2, proxy_checked_at=now()`;
+
 export function proxyUrl(config: ProxyConfig, withCredentials = true): string {
   const auth = withCredentials && config.username ? `${encodeURIComponent(config.username)}:${encodeURIComponent(config.password)}@` : '';
   return `${config.protocol}://${auth}${config.host}:${config.port}`;
