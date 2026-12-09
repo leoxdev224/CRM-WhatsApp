@@ -21,7 +21,7 @@ export function registerDiffusion(app: FastifyInstance, pool: Pool, operator: pr
   app.put(path, guard, async (request, reply) => {
     const org = request.principal!.organization_id;
     const { channelIds, message, intervalMinutes } = (request.body ?? {}) as Record<string, unknown>;
-    if (!Array.isArray(channelIds) || channelIds.length < 1 || channelIds.length > 100 ||
+    if (!Array.isArray(channelIds) || channelIds.length < 1 ||
         !channelIds.every((id): id is string => typeof id === 'string' && uuid.test(id)) ||
         new Set(channelIds.map(id => id.toLowerCase())).size !== channelIds.length ||
         typeof message !== 'string' || !message.trim() || message.length > 4096 ||

@@ -93,10 +93,8 @@ export class ChannelDiffusions {
     const total = lines.length === 1 && job.allow_self ? 1 : lines.length * (lines.length - 1);
     for (let offset = 0; offset < total; offset++) {
       const index = (job.cursor + offset) % total;
-      const width = lines.length - 1;
-      const from = width > 0 ? Math.floor(index / width) : 0;
-      const column = width > 0 ? index % width : 0;
-      const to = width > 0 && column >= from ? column + 1 : column;
+      const from = index % lines.length;
+      const to = (from + 1 + Math.floor(index / lines.length)) % lines.length;
       const sender = lines[from]!, recipient = lines[to]!;
       if (!connected.has(sender.id) || !connected.has(recipient.id)) continue;
       const send = await this.saveMessage(db, org, sender, recipient, job.message);
