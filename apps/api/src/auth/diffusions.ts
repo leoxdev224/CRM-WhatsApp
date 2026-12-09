@@ -26,7 +26,7 @@ export function registerDiffusion(app: FastifyInstance, pool: Pool, operator: pr
         new Set(channelIds.map(id => id.toLowerCase())).size !== channelIds.length ||
         typeof message !== 'string' || !message.trim() || message.length > 4096 ||
         typeof intervalMinutes !== 'number' || !Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 1440) {
-      return reply.code(400).send({ error: 'ElegÃ­ lÃ­neas, escribÃ­ un mensaje y definÃ­ un intervalo entre 1 y 1440 minutos.' });
+      return reply.code(400).send({ error: 'Elegí líneas, escribí un mensaje y definí un intervalo entre 1 y 1440 minutos.' });
     }
     const saved = await transaction(pool, async db => {
       const { rows } = await db.query<{ id: string; provider_account_id: string }>(`
@@ -50,7 +50,7 @@ export function registerDiffusion(app: FastifyInstance, pool: Pool, operator: pr
       `, [org, rows.map(line => line.id), rows.map(line => line.provider_account_id)]);
       return true;
     });
-    return saved ? reply.code(204).send() : reply.code(422).send({ error: 'ElegÃ­ lÃ­neas vinculadas a tu empresa.' });
+    return saved ? reply.code(204).send() : reply.code(422).send({ error: 'Elegí líneas vinculadas a tu empresa.' });
   });
 
   app.post(path + '/start', guard, async (request, reply) => {
@@ -58,7 +58,7 @@ export function registerDiffusion(app: FastifyInstance, pool: Pool, operator: pr
       UPDATE channel_diffusions d SET next_send_at=COALESCE(next_send_at,now()+make_interval(mins=>interval_minutes))
       WHERE organization_id=$1 AND EXISTS (SELECT 1 FROM channel_diffusion_lines l WHERE l.organization_id=d.organization_id)
     `, [request.principal!.organization_id]);
-    if (!rowCount) return reply.code(409).send({ error: 'GuardÃ¡ una programaciÃ³n con lÃ­neas vinculadas para empezar.' });
+    if (!rowCount) return reply.code(409).send({ error: 'Guardá una programación con líneas vinculadas para empezar.' });
     return reply.code(204).send();
   });
 

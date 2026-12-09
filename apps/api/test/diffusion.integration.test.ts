@@ -8,7 +8,7 @@ import { registerAuth } from '../src/auth/routes.js';
 import { ChannelDiffusions } from '../src/whatsapp/diffusions.js';
 import type { WhatsAppManager } from '../src/whatsapp/manager.js';
 
-test('difusiÃ³n aÃ­sla empresas, respeta el intervalo y solo usa las cuentas vinculadas seleccionadas', async (t) => {
+test('difusión aísla empresas, respeta el intervalo y solo usa las cuentas vinculadas seleccionadas', async (t) => {
   const schema = 'diffusion_test_' + randomBytes(8).toString('hex');
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000, options: '-c search_path=' + schema + ',public' });
   await pool.query('CREATE SCHEMA ' + schema);
@@ -55,7 +55,7 @@ test('difusiÃ³n aÃ­sla empresas, respeta el intervalo y solo usa las cuentas
     await pool.query(`
       INSERT INTO channel_accounts (id,organization_id,display_name,connection_type,connection_status,provider_account_id,
         proxy_encrypted,proxy_label,proxy_exit_ip,proxy_checked_at)
-      VALUES ($1,$2,'LÃ­nea de prueba','whatsapp_web','connected',$3,'cifrado',$4,'203.0.113.66',now())
+      VALUES ($1,$2,'Línea de prueba','whatsapp_web','connected',$3,'cifrado',$4,'203.0.113.66',now())
     `, [id, i < 2 ? org : otherOrg, jids[i], 'socks5://gw.dataimpulse.com:' + (18880 + i)]);
   }
 
