@@ -1,53 +1,87 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Icon } from './Icon.js';
 
 type Line = { id: string; display_name: string; phone_number: string | null; linked_account: boolean; connection_type: string; connection_status: string };
-type Schedule = { channel_ids: string[]; message: string; interval_minutes: number; next_send_at: string | null; last_attempt_at: string | null; last_result: string | null };
+type Kind = 'text' | 'image' | 'video' | 'document' | 'audio';
+type Item = { id: string; kind: Kind; content: string; file_name: string | null };
+type Rotation = 'sequential' | 'random';
+type Settings = { name: string; minSeconds: number; maxSeconds: number; startMinute: number; endMinute: number; activeDays: number[]; rotation: Rotation; channelIds: string[] };
+type Schedule = { name: string; min_seconds: number; max_seconds: number; start_minute: number; end_minute: number; active_days: number[]; rotation: Rotation;
+  channel_ids: string[]; next_send_at: string | null; last_attempt_at: string | null; last_result: string | null };
+type Data = { diffusion: Schedule | null; bank: Item[] };
+
+const defaults: Settings = { name: '', minSeconds: 30, maxSeconds: 180, startMinute: 480, endMinute: 1320, activeDays: [1, 2, 3, 4, 5], rotation: 'sequential', channelIds: [] };
+const weekdays = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+const tabs: { id: Kind; label: string; accept?: string }[] = [
+  { id: 'text', label: 'Texto' },
+  { id: 'image', label: 'Imágenes', accept: 'image/jpeg,image/png,image/webp' },
+  { id: 'video', label: 'Videos', accept: 'video/mp4,video/3gpp' },
+  { id: 'document', label: 'Documentos', accept: '.pdf,.txt,.doc,.docx,.xlsx,.pptx' },
+  { id: 'audio', label: 'Audio', accept: 'audio/mpeg,audio/mp4,audio/aac,audio/ogg' },
+];
 const outcomes: Record<string, string> = {
-  waiting: 'Esperando líneas conectadas', sending: 'Enviando', submitted: 'Envío aceptado por WhatsApp', unknown: 'Envío sin confirmar',
+  waiting: 'Esperando líneas conectadas', sending: 'Enviando',
+  submitted: 'Envío aceptado por WhatsApp', unknown: 'Envío sin confirmar',
 };
 const date = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Argentina/Buenos_Aires' });
+function clock(minute: number) {
+  return Math.floor(minute / 60).toString().padStart(2, '0') + ':' + (minute % 60).toString().padStart(2, '0');
+}
+function savedSettings(d: Schedule): Settings {
+  return { name: d.name, minSeconds: d.min_seconds, maxSeconds: d.max_seconds, startMinute: d.start_minute, endMinute: d.end_minute,
+    activeDays: d.active_days, rotation: d.rotation, channelIds: d.channel_ids };
+}
 
 async function request<T>(token: string, path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', 'Bearer ' + token);
+  if (init.body) headers.set('Content-Type', 'application/json');
   const response = await fetch('/api/' + path, { ...init, headers });
   if (response.status === 204) return undefined as T;
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'No se pudo cargar la difusión.');
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error ?? 'No se pudo actualizar la difusión.');
   return data as T;
+}
+
+function encode(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function Diffusion({ token }: { token: string }) {
   const [lines, setLines] = useState<Line[]>();
-  const [saved, setSaved] = useState<Schedule | null>();
-  const [selected, setSelected] = useState<string[]>([]);
-  const [message, setMessage] = useState('');
-  const [minutes, setMinutes] = useState('60');
+  const [data, setData] = useState<Data>();
+  const [form, setForm] = useState<Settings>(defaults);
+  const [kind, setKind] = useState<Kind>('text');
+  const [content, setContent] = useState('');
+  const [file, setFile] = useState<File>();
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [variables, setVariables] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState(0);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    const options = { signal: controller.signal };
     async function load(initial = false) {
       try {
-        const [schedule, channels] = await Promise.all([
-          request<{ diffusion: Schedule | null }>(token, 'diffusion', options),
-          request<{ channels: Line[] }>(token, 'channels', options),
+        const [next, channels] = await Promise.all([
+          request<Data>(token, 'diffusion', { signal: controller.signal }),
+          request<{ channels: Line[] }>(token, 'channels', { signal: controller.signal }),
         ]);
         if (controller.signal.aborted) return;
-        setSaved(schedule.diffusion);
+        setData(next);
         setLines(channels.channels.filter(line => line.connection_type === 'whatsapp_web' && line.linked_account &&
           !['revoked', 'needs_new_qr'].includes(line.connection_status)));
-        if (initial && schedule.diffusion) {
-          setSelected(schedule.diffusion.channel_ids);
-          setMessage(schedule.diffusion.message);
-          setMinutes(String(schedule.diffusion.interval_minutes));
-        }
+        if (initial && next.diffusion) setForm(savedSettings(next.diffusion));
       } catch (failure) {
         if (initial && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'No se pudo cargar la difusión.');
       }
@@ -57,78 +91,191 @@ export function Diffusion({ token }: { token: string }) {
     return () => { controller.abort(); clearInterval(timer); };
   }, [token, retry]);
 
-  const available = new Set(lines?.map(line => line.id));
-  const channelIds = selected.filter(id => available.has(id));
-  const dirty = !saved || message !== saved.message || Number(minutes) !== saved.interval_minutes ||
-    channelIds.join() !== saved.channel_ids.join();
-  const active = !!saved?.next_send_at;
+  useEffect(() => {
+    if (!file) { setPreviewUrl(''); return; }
+    const url = URL.createObjectURL(file);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
-  async function change(action: 'save' | 'start' | 'pause') {
+  const available = new Set(lines?.map(line => line.id));
+  const channelIds = form.channelIds.filter(id => available.has(id));
+  const saved = data?.diffusion;
+  const dirty = !saved || JSON.stringify({ ...form, channelIds }) !== JSON.stringify(savedSettings(saved));
+  const active = !!saved?.next_send_at;
+  const bank = data?.bank ?? [];
+  const visible = bank.filter(item => item.kind === kind);
+  const hasCaption = kind === 'text' || kind === 'image' || kind === 'video';
+  const canAdd = (kind === 'text' ? !!content.trim() : !!file) && !busy;
+  const validSchedule = form.name.trim() && channelIds.length && form.activeDays.length &&
+    form.minSeconds >= 10 && form.maxSeconds <= 86400 && form.minSeconds <= form.maxSeconds;
+
+  function set<K extends keyof Settings>(key: K, value: Settings[K]) {
+    setForm(current => ({ ...current, [key]: value }));
+  }
+
+  async function mutate(action: () => Promise<unknown>, success: string) {
+    if (busy) return;
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      if (action === 'save') {
-        await request(token, 'diffusion', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ channelIds, message, intervalMinutes: Number(minutes) }) });
-        setSelected(channelIds);
-      } else {
-        await request(token, 'diffusion/' + action, { method: 'POST' });
-      }
-      const { diffusion } = await request<{ diffusion: Schedule | null }>(token, 'diffusion');
-      setSaved(diffusion);
-      setNotice(action === 'save' ? 'Programación guardada.' : action === 'start' ? 'Difusión iniciada.' : 'Difusión pausada.');
-    } catch (failure) { setError(failure instanceof Error ? failure.message : 'No se pudo actualizar la difusión.'); }
-    finally { setBusy(false); }
+      await action();
+      setData(await request<Data>(token, 'diffusion'));
+      setNotice(success);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'No se pudo actualizar la difusión.');
+    } finally { setBusy(false); }
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  function save(event: FormEvent) {
     event.preventDefault();
-    void change('save');
+    if (!validSchedule) return;
+    void mutate(async () => {
+      await request(token, 'diffusion', { method: 'PUT', body: JSON.stringify({ ...form, name: form.name.trim(), channelIds }) });
+      setForm(current => ({ ...current, channelIds, name: current.name.trim() }));
+    }, 'Programación guardada.');
   }
+
+  function add() {
+    if (!canAdd) return;
+    void mutate(async () => {
+      if (file && file.size > 8 * 1024 * 1024) throw new Error('Elegí un archivo de hasta 8 MB.');
+      await request(token, 'diffusion/messages', { method: 'POST', body: JSON.stringify({
+        kind, content: hasCaption ? content : '', ...(file ? { mimeType: file.type, fileName: file.name, fileBase64: await encode(file) } : {}),
+      }) });
+      setContent('');
+      setFile(undefined);
+      if (input.current) input.current.value = '';
+    }, 'Mensaje agregado.');
+  }
+
+  function insertVariable(value: string) {
+    const node = editor.current;
+    if (!node) return;
+    const from = node.selectionStart, to = node.selectionEnd;
+    const next = content.slice(0, from) + value + content.slice(to);
+    if (next.length > 1000) return;
+    setContent(next);
+    requestAnimationFrame(() => { node.focus(); node.setSelectionRange(from + value.length, from + value.length); });
+  }
+
+  const sample = content.replaceAll('{remitente}', 'Atención').replaceAll('{destinatario}', 'Ventas');
 
   return <div className="platform-workspace"><div className="platform diffusion-page">
-    <header className="inbox-header"><h1>Difusión</h1>
-      <p>Programá mensajes entre las líneas de WhatsApp de tu empresa.</p>
-    </header>
+    <header className="inbox-header"><h1>Difusión</h1><p>Programá mensajes entre las líneas de WhatsApp de tu empresa.</p></header>
     {error && <p className="global-error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!lines ? (error ? <button type="button" className="platform-action" onClick={() => {
       setError(''); setRetry(value => value + 1);
     }}>Reintentar</button> : <p role="status">Cargando líneas…</p>) : <div className="diffusion-layout">
-      <section className="platform-section">
-        <h2>Programación</h2>
-        <form className="quick-form" onSubmit={save}>
+      <form className="diffusion-config" onSubmit={save}>
+        <section className="platform-section quick-form">
+          <h2>Configuración general</h2>
+          <label>Nombre de la difusión<input value={form.name} onChange={event => set('name', event.target.value)} maxLength={100} required placeholder="Ej. Mensajes entre líneas" /></label>
           <fieldset className="diffusion-lines">
-            <legend>Líneas vinculadas</legend>
+            <legend>Líneas participantes <small>{channelIds.length} seleccionadas</small></legend>
             {lines.length === 0 && <p>Vinculá una línea desde Canales para empezar.</p>}
             {lines.map(line => <label key={line.id}>
-              <input type="checkbox" checked={selected.includes(line.id)} disabled={busy} onChange={event => {
+              <input type="checkbox" checked={form.channelIds.includes(line.id)} disabled={busy} onChange={event => {
                 const checked = event.target.checked;
-                setSelected(current => checked ? [...current, line.id] : current.filter(id => id !== line.id));
+                set('channelIds', checked ? [...form.channelIds, line.id] : form.channelIds.filter(id => id !== line.id));
               }} />
               <span><strong>{line.display_name}</strong>{line.phone_number && <small>{line.phone_number}</small>}</span>
               <span className="diffusion-line-state">{line.connection_status === 'connected' ? 'Conectada' : 'Sin conexión'}</span>
             </label>)}
-            {selected.length !== channelIds.length && <p>Hay líneas guardadas que ya no están vinculadas. Actualizá la selección.</p>}
+            {form.channelIds.length !== channelIds.length && <p>Hay líneas guardadas que ya no están vinculadas. Actualizá la selección.</p>}
+            {channelIds.length === 1 && <p className="diffusion-hint">Con una sola línea, el envío va a su propio chat.</p>}
           </fieldset>
-          {channelIds.length > 0 && <p className="diffusion-hint">{channelIds.length === 1
-            ? 'El mensaje va al chat de esa línea consigo misma.'
-            : 'Las líneas se turnan como remitente y destinatario. Cada intervalo envía un mensaje entre dos líneas conectadas.'}</p>}
-          <label>Mensaje<textarea value={message} onChange={event => setMessage(event.target.value)} rows={4} maxLength={4096} required placeholder="Escribí el mensaje que querés programar" /></label>
-          <label className="diffusion-interval">Intervalo en minutos<input type="number" min={1} max={1440} required value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
-          <button className="button-primary" disabled={busy || !dirty || !channelIds.length || !message.trim()}>Guardar programación</button>
+          <fieldset className="diffusion-choice">
+            <legend>Modo de rotación</legend>
+            <label><input type="radio" name="rotation" checked={form.rotation === 'sequential'} onChange={() => set('rotation', 'sequential')} /> Secuencial</label>
+            <label><input type="radio" name="rotation" checked={form.rotation === 'random'} onChange={() => set('rotation', 'random')} /> Aleatorio</label>
+          </fieldset>
+        </section>
+        <section className="platform-section quick-form">
+          <h2>Programación</h2>
+          <div className="diffusion-pair">
+            <label>Intervalo mínimo (seg)<input type="number" min={10} max={86400} required value={form.minSeconds || ''} onChange={e => set('minSeconds', Number(e.target.value))} /></label>
+            <label>Intervalo máximo (seg)<input type="number" min={10} max={86400} required value={form.maxSeconds || ''} onChange={e => set('maxSeconds', Number(e.target.value))} /></label>
+          </div>
+          <p className="diffusion-info">{form.minSeconds === form.maxSeconds
+            ? <>Un envío cada <strong>{form.minSeconds} s</strong> dentro del horario.</>
+            : <>Un envío cada <strong>{form.minSeconds} a {form.maxSeconds} s</strong>, con el intervalo elegido al azar.</>}</p>
+          <fieldset className="diffusion-hours">
+            <legend>Horario activo <strong>{clock(form.startMinute)} – {clock(form.endMinute)}</strong> <small>Argentina</small></legend>
+            <div className="diffusion-track" style={{ background: `linear-gradient(to right, var(--border) ${form.startMinute / 14.4}%, var(--brand) ${form.startMinute / 14.4}%, var(--brand) ${form.endMinute / 14.4}%, var(--border) ${form.endMinute / 14.4}%)` }}>
+              <input aria-label="Inicio del horario activo" type="range" min={0} max={1440} value={form.startMinute}
+                aria-valuetext={clock(form.startMinute)} onChange={e => set('startMinute', Math.min(Number(e.target.value), form.endMinute - 1))} />
+              <input aria-label="Fin del horario activo" type="range" min={0} max={1440} value={form.endMinute}
+                aria-valuetext={clock(form.endMinute)} onChange={e => set('endMinute', Math.max(Number(e.target.value), form.startMinute + 1))} />
+            </div>
+          </fieldset>
+          <fieldset className="diffusion-days">
+            <legend>Días activos</legend>
+            {weekdays.map((label, index) => {
+              const day = index + 1;
+              const selected = form.activeDays.includes(day);
+              return <button type="button" key={day} aria-label={label} aria-pressed={selected} title={label}
+                onClick={() => set('activeDays', selected ? form.activeDays.filter(item => item !== day) : [...form.activeDays, day].sort())}>{'LMXJVSD'[index]}</button>;
+            })}
+          </fieldset>
+          <button className="button-primary" disabled={busy || !dirty || !validSchedule}>Guardar programación</button>
           {active && dirty && <small>Guardar cambios pausa la programación actual.</small>}
-        </form>
-      </section>
+        </section>
+      </form>
       <section className="platform-section diffusion-status">
         <h2><Icon name="campaigns" /> Estado</h2>
         <p className="diffusion-status-value">{active ? 'Activa' : saved ? 'Pausada' : 'Sin programación'}</p>
         {saved?.next_send_at && <p>Próxima ejecución <strong>{date.format(new Date(saved.next_send_at))}</strong> (Argentina)</p>}
         {saved?.last_result && <p>{outcomes[saved.last_result]}{saved.last_attempt_at && <> · {date.format(new Date(saved.last_attempt_at))}</>}</p>}
-        {saved && (active ? <button type="button" className="platform-action" disabled={busy} onClick={() => void change('pause')}>Pausar</button>
-          : <button type="button" className="button-primary" disabled={busy || dirty} onClick={() => void change('start')}>Iniciar difusión</button>)}
-        {!active && <p className="diffusion-hint">El primer envío se programa al iniciar, después del intervalo elegido.</p>}
+        {saved && (active ? <button type="button" className="platform-action" disabled={busy}
+          onClick={() => void mutate(() => request(token, 'diffusion/pause', { method: 'POST' }), 'Difusión pausada.')}>Pausar</button>
+          : <button type="button" className="button-primary" disabled={busy || dirty || !bank.length}
+              onClick={() => void mutate(() => request(token, 'diffusion/start', { method: 'POST' }), 'Difusión iniciada.')}>Iniciar difusión</button>)}
+        {!bank.length && <p className="diffusion-hint">Agregá al menos un mensaje al banco para iniciar.</p>}
+      </section>
+      <section className="platform-section diffusion-bank">
+        <div className="diffusion-bank-heading"><h2>Banco de mensajes</h2><span>{bank.length} total</span></div>
+        <div className="diffusion-tabs" aria-label="Tipo de mensaje">
+          {tabs.map(tab => <button key={tab.id} type="button" aria-pressed={kind === tab.id} disabled={busy} onClick={() => {
+            setKind(tab.id); setFile(undefined); setContent(''); setVariables(false);
+          }}>{tab.label} <small>{bank.filter(item => item.kind === tab.id).length}</small></button>)}
+        </div>
+        <form className="quick-form diffusion-message-form" onSubmit={event => { event.preventDefault(); add(); }}>
+          {kind !== 'text' && <label>Archivo (hasta 8 MB)<input key={kind} ref={input} type="file" accept={tabs.find(tab => tab.id === kind)?.accept}
+            onChange={event => setFile(event.target.files?.[0])} /></label>}
+          {hasCaption && <>
+            <label>{kind === 'text' ? 'Mensaje' : 'Texto del archivo'}<textarea ref={editor} placeholder="Escribí un mensaje…" value={content}
+              onChange={e => setContent(e.target.value)} maxLength={1000} rows={3}
+              onKeyDown={event => { if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); add(); } }} /></label>
+            <div className="diffusion-editor-footer"><small>Ctrl + Enter para agregar</small><small>{content.length}/1000</small>
+              <button type="button" className="platform-action" aria-expanded={variables} onClick={() => setVariables(!variables)}>Variables</button></div>
+            {variables && <div className="diffusion-variables">{['{remitente}', '{destinatario}'].map(variable =>
+              <button type="button" className="platform-action" key={variable} onClick={() => insertVariable(variable)}>{variable}</button>)}</div>}
+          </>}
+          <div className="diffusion-preview">
+            <strong>Vista previa</strong>
+            <div className="quick-bubble">
+              {previewUrl && kind === 'image' && <img src={previewUrl} alt="Archivo seleccionado" />}
+              {previewUrl && kind === 'video' && <video src={previewUrl} controls />}
+              {previewUrl && kind === 'audio' && <audio src={previewUrl} controls />}
+              {kind === 'document' && file?.name}
+              {sample || (!file && 'Escribí un mensaje o elegí un archivo.')}
+            </div>
+          </div>
+          <button className="button-primary" disabled={!canAdd}>Agregar mensaje</button>
+        </form>
+        <h3>Mensajes guardados ({visible.length})</h3>
+        {visible.length === 0 ? <p className="diffusion-hint">Todavía no hay mensajes en esta categoría.</p> : <ol className="diffusion-bank-list">
+          {visible.map(item => <li key={item.id}><div>
+            {item.file_name && <strong>{item.file_name}</strong>}
+            {item.content && <p>{item.content}</p>}
+          </div><button type="button" className="platform-action" disabled={busy} aria-label={`Eliminar ${item.file_name ?? item.content}`}
+            onClick={() => { if (window.confirm('¿Eliminar este mensaje del banco?')) {
+              void mutate(() => request(token, 'diffusion/messages/' + item.id, { method: 'DELETE' }), 'Mensaje eliminado.');
+            } }}>Eliminar</button></li>)}
+        </ol>}
       </section>
     </div>}
   </div></div>;

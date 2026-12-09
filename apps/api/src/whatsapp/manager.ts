@@ -1,3 +1,4 @@
+import type { DiffusionMedia } from './diffusion-content.js';
 import makeWASocket, { DisconnectReason, jidNormalizedUser } from '@whiskeysockets/baileys';
 import type { WASocket } from '@whiskeysockets/baileys';
 import type { Pool, PoolClient } from 'pg';
@@ -5,7 +6,7 @@ import pino from 'pino';
 import { createAuthStore } from './store.js';
 import { claimAccount } from './claim.js';
 import type { WhatsAppIngestion } from './ingestion.js';
-import type { WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
+import type { AnyMessageContent, WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
 import { checkProxyLocation, closeProxyAgents, createProxyAgents, decryptProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from './proxy.js';
 import type { ProxyAgents } from './proxy.js';
 import { resolveWhatsAppWebVersion } from './version.js';
@@ -118,13 +119,21 @@ export class WhatsAppManager {
     }
   }
 
-  async sendBetweenLines(sender: string, senderJid: string, recipient: string, recipientJid: string, text: string, messageId: string) {
+  async sendBetweenLines(sender: string, senderJid: string, recipient: string, recipientJid: string, text: string, messageId: string, media?: DiffusionMedia) {
     const owns = (id: string, jid: string) => {
       const entry = this.entries.get(id);
       return entry?.state === 'connected' && entry.socket?.user?.id && jidNormalizedUser(entry.socket.user.id) === jid;
     };
     if (!owns(sender, senderJid) || !owns(recipient, recipientJid)) throw new Error('Las líneas de difusión cambiaron de estado.');
-    return this.sendText(sender, recipientJid, text, messageId);
+    if (!media) return this.sendText(sender, recipientJid, text, messageId);
+    const { data, mimeType, fileName } = media;
+    const content: Record<DiffusionMedia['kind'], () => AnyMessageContent> = {
+      image: () => ({ image: data, mimetype: mimeType, caption: text }),
+      video: () => ({ video: data, mimetype: mimeType, caption: text }),
+      document: () => ({ document: data, mimetype: mimeType, fileName }),
+      audio: () => ({ audio: data, mimetype: mimeType }),
+    };
+    await this.entries.get(sender)!.socket!.sendMessage(recipientJid, content[media.kind](), { messageId });
   }
 
   async sendText(id: string, jid: string, text: string, messageId: string) {

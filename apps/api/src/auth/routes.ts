@@ -61,6 +61,7 @@ export function registerAuth(
     'POST /api/channels': 'channel.create', 'POST /api/channels/:id/connect': 'channel.connect',
     'POST /api/channels/:id/disconnect': 'channel.disconnect', 'DELETE /api/channels/:id': 'channel.delete', 'PUT /api/channels/:id/proxy': 'channel.proxy.update',
     'PATCH /api/conversations/:id': 'conversation.update', 'POST /api/conversations/:id/notes': 'note.create',
+    'POST /api/diffusion/messages': 'diffusion.message.create', 'DELETE /api/diffusion/messages/:id': 'diffusion.message.delete',
     'PUT /api/diffusion': 'diffusion.configure', 'POST /api/diffusion/start': 'diffusion.start', 'POST /api/diffusion/pause': 'diffusion.pause',
     'POST /api/conversations/:id/messages': 'message.send', 'GET /api/audit': 'audit.read',
   };
