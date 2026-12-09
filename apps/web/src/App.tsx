@@ -5,6 +5,9 @@ import { Inbox } from './Inbox.js';
 import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
 import { QuickReplies } from './QuickReplies.js';
+import { BrandEditor, BrandMark } from './Branding.js';
+import { brandStyle, defaultBrand, getBrand } from './brand.js';
+import { Icon } from './Icon.js';
 import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
@@ -15,41 +18,101 @@ function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
 }
 
-function OperatorWorkspace({ token, view }: { token: string; view: 'inbox' | 'channels' | 'quick-replies' }) {
-  return <>
-    <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>
-    {view === 'channels' && <Channels token={token} />}
-    {view === 'quick-replies' && <QuickReplies token={token} master={false} />}
-  </>;
+type View = 'inbox' | 'contacts' | 'channels' | 'quick-replies' | 'campaigns' | 'companies' | 'operators' | 'settings';
+const operatorBrandPath = '/api/organization/brand';
+
+function useTheme(userId: string) {
+  const key = 'crm-theme:' + userId;
+  const [mode, setMode] = useState<'dark' | 'light'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    try { return window.localStorage.getItem(key) === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+  });
+  function toggle() {
+    const next = mode === 'dark' ? 'light' : 'dark';
+    setMode(next);
+    try { window.localStorage.setItem(key, next); } catch { /* La preferencia queda en esta sesión. */ }
+  }
+  return { mode, toggle };
 }
 
-export function Workspace({ token, name, role, error, onLogout }: {
-  token: string; name: string; role: string; error?: string; onLogout: () => void;
+function ThemeButton({ theme }: { theme: ReturnType<typeof useTheme> }) {
+  const title = theme.mode === 'dark' ? 'Activar modo claro' : 'Activar modo oscuro';
+  return <button type="button" className="theme-toggle platform-action" title={title} aria-label={title} onClick={theme.toggle}>
+    <Icon name={theme.mode === 'dark' ? 'sun' : 'moon'} /><span>{theme.mode === 'dark' ? 'Modo claro' : 'Modo oscuro'}</span>
+  </button>;
+}
+
+export function Workspace({ token, name, role, userId = name, error, onLogout }: {
+  token: string; name: string; role: string; userId?: string; error?: string; onLogout: () => void;
 }) {
   const isMaster = role === 'platform_admin';
-  const [view, setView] = useState<'inbox' | 'channels' | 'companies' | 'quick-replies'>(isMaster ? 'companies' : 'inbox');
-  return <div className="app-shell">
+  const [view, setView] = useState<View>(isMaster ? 'companies' : 'inbox');
+  const [brand, setBrand] = useState(defaultBrand);
+  const [online, setOnline] = useState<number>();
+  const theme = useTheme(userId);
+  useEffect(() => {
+    if (isMaster) return;
+    const controller = new AbortController();
+    void getBrand(operatorBrandPath, token, controller.signal).then(result => {
+      if (!controller.signal.aborted) setBrand(result);
+    }).catch(() => {});
+    async function loadLines() {
+      try {
+        const res = await fetch('/api/channels', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
+        if (!res.ok) throw new Error();
+        const data = await res.json() as { channels: { connection_type: string; connection_status: string }[] };
+        if (!controller.signal.aborted) setOnline(data.channels.filter(channel => channel.connection_type === 'whatsapp_web' && channel.connection_status === 'connected').length);
+      } catch { if (!controller.signal.aborted) setOnline(undefined); }
+    }
+    void loadLines();
+    const timer = setInterval(() => void loadLines(), 10_000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [token, isMaster]);
+
+  const navigation: { id: View; label: string; icon: Parameters<typeof Icon>[0]['name'] }[] = isMaster
+    ? [{ id: 'companies', label: 'Empresas', icon: 'companies' }, { id: 'operators', label: 'Operadores', icon: 'contacts' },
+      { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }]
+    : [{ id: 'inbox', label: 'Bandeja', icon: 'inbox' }, { id: 'contacts', label: 'Contactos', icon: 'contacts' },
+      { id: 'channels', label: 'Canales', icon: 'channels' }, { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' },
+      { id: 'campaigns', label: 'Campañas', icon: 'campaigns' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }];
+
+  return <div className="theme-root app-shell" data-theme={theme.mode} style={brandStyle(brand.color)}>
     <aside className="sidebar">
+      <BrandMark brand={brand} />
       <nav className="side-nav" aria-label="Navegación principal">
-        {isMaster ? <button type="button" aria-current={view === 'companies' ? 'page' : undefined} onClick={() => setView('companies')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h16M6 20V8l6-4v16M12 10h6v10M8.5 11h1m-1 4h1m5-2h1m-1 4h1"/></svg>Empresas</button> : <>
-          <button type="button" aria-current={view === 'inbox' ? 'page' : undefined} onClick={() => setView('inbox')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 13 7 5h10l4 8v6H3z"/><path d="M3 13h5l2 3h4l2-3h5"/></svg>Bandeja</button>
-          <button type="button" aria-current={view === 'channels' ? 'page' : undefined} onClick={() => setView('channels')}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4"/></svg>Canales</button>
-        </>}
-        <button type="button" aria-current={view === 'quick-replies' ? 'page' : undefined} onClick={() => setView('quick-replies')}>
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 5h14v11H9l-4 3zM9 9h6m-6 3h4"/></svg>Mensajes rápidos
-        </button>
+        {navigation.map(item => <button key={item.id} type="button" aria-current={view === item.id ? 'page' : undefined} onClick={() => setView(item.id)}>
+          <Icon name={item.icon} />{item.label}
+        </button>)}
       </nav>
+      <div className="sidebar-bottom">
+        {!isMaster && online !== undefined && <p className="online-lines" data-online={online > 0}><span />{online} {online === 1 ? 'línea conectada' : 'líneas conectadas'}</p>}
+        <ThemeButton theme={theme} />
+        <details className="profile-menu">
+          <summary aria-label={`Menú de ${name}`}><span className="user-avatar" aria-hidden="true">{initials(name)}</span>
+            <div><strong>{name}</strong><small>{isMaster ? 'Máster' : 'Operador'}</small></div></summary>
+          <div className="profile-popover"><button type="button" onClick={onLogout}>Cerrar sesión</button></div>
+        </details>
+      </div>
     </aside>
     <main className="workspace">
-      <header className="workspace-top">
-        <strong className="top-context">CRM WhatsApp</strong>
-        <details className="profile-menu"><summary aria-label={`Menú de ${name}`}><span className="user-avatar" aria-hidden="true">{initials(name)}</span><strong>{name}</strong><span aria-hidden="true">⌄</span></summary>
-          <div className="profile-popover"><p>{isMaster ? 'Máster' : 'Operador'}</p><button type="button" onClick={onLogout}>Cerrar sesión</button></div>
-        </details>
-      </header>
       {error && <p role="alert" className="global-error workspace-error">{error}</p>}
-      {isMaster ? view === 'quick-replies' ? <QuickReplies token={token} master /> : <div className="platform-workspace"><Platform token={token} /></div>
-        : <OperatorWorkspace token={token} view={view === 'companies' ? 'inbox' : view} />}
+      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} userId={userId} /></div>}
+      {view === 'channels' && <Channels token={token} />}
+      {view === 'quick-replies' && <QuickReplies token={token} master={isMaster} />}
+      {isMaster && (view === 'companies' || view === 'operators' || view === 'settings') &&
+        <div className="platform-workspace"><Platform key={view} token={token} section={view} /></div>}
+      {!isMaster && view === 'settings' && <div className="platform-workspace"><div className="platform">
+        <header className="inbox-header"><h1>Ajustes</h1><p>Personalizá la identidad visual de tu empresa.</p></header>
+        <BrandEditor token={token} path={operatorBrandPath} onSave={setBrand} />
+      </div></div>}
+      {(view === 'contacts' || view === 'campaigns') && <div className="platform-workspace"><div className="platform">
+        <header className="inbox-header"><h1>{view === 'contacts' ? 'Contactos' : 'Campañas'}</h1></header>
+        <section className="platform-section pending-feature">
+          <span className="channel-icon"><Icon name={view === 'contacts' ? 'contacts' : 'campaigns'} /></span>
+          <h2>{view === 'contacts' ? 'Agenda de la empresa' : 'Campañas de la empresa'}</h2>
+          <p>Disponible cuando se integre el módulo.</p>
+        </section>
+      </div></div>}
     </main>
   </div>;
 }
@@ -60,6 +123,18 @@ export function App() {
   const [token, setToken] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
+  const [userId, setUserId] = useState<string>();
+  const loginTheme = useTheme('login');
+  const [loginBrand, setLoginBrand] = useState(defaultBrand);
+  useEffect(() => {
+    const slug = new URLSearchParams(window.location.search).get('empresa');
+    if (!slug || !/^[a-z0-9-]{1,64}$/.test(slug)) return;
+    const controller = new AbortController();
+    void getBrand(`/api/public/brand/${encodeURIComponent(slug)}`, undefined, controller.signal).then(brand => {
+      if (!controller.signal.aborted) setLoginBrand(brand);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(hasSavedSession);
@@ -78,7 +153,7 @@ export function App() {
     let cancelled = false;
     void restoreSession(storage).then((session) => {
       if (cancelled) return;
-      if (session) { setToken(session.token); setName(session.name); setRole(session.role); }
+      if (session) { setToken(session.token); setName(session.name); setRole(session.role); setUserId(session.userId); }
       setRestoring(false);
     }).catch(() => { if (!cancelled) { setRestoreError(true); setRestoring(false); } });
     return () => { cancelled = true; };
@@ -93,7 +168,7 @@ export function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }),
       });
       if (!response.ok) throw new Error(response.status === 429 ? 'Demasiados intentos. Intentalo más tarde.' : 'No se pudo iniciar sesión. Revisá tus datos.');
-      const data = await response.json() as { token: string; user: { displayName: string; role: string } };
+      const data = await response.json() as { token: string; user: { id: string; displayName: string; role: string } };
       try {
         const storage = sessionStorageOrNull();
         if (!storage) throw new Error();
@@ -103,6 +178,7 @@ export function App() {
       setToken(data.token);
       setName(data.user.displayName);
       setRole(data.user.role);
+      setUserId(data.user.id);
       setPassword('');
     } catch (err) { setError(err instanceof Error ? err.message : 'No se pudo conectar.'); }
     finally { setBusy(false); }
@@ -119,9 +195,11 @@ export function App() {
     } catch { setError('No se pudo cerrar la sesión. Intentá nuevamente.'); }
   }
 
-  if (token) return <Workspace token={token} name={name} role={role} onLogout={() => void logout()} error={error} />;
+  if (token) return <Workspace key={userId ?? name} token={token} name={name} role={role} userId={userId} onLogout={() => void logout()} error={error} />;
 
-  return <main className="login-page"><div className="login-card"><div className="login-brand"><span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5h14v10H11l-4.5 3v-3H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M8 9h8M8 12h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span><span>CRM WhatsApp</span></div>
+  return <main className="theme-root login-page" data-theme={loginTheme.mode} style={brandStyle(loginBrand.color)}>
+    <div className="login-theme"><ThemeButton theme={loginTheme} /></div>
+    <div className="login-card"><BrandMark brand={loginBrand} />
     {restoring ? <p role="status">Recuperando sesión…</p> : restoreError ? <><p role="alert">No se pudo comprobar la sesión. Revisá la conexión.</p><button type="button" className="button-primary" onClick={() => { setRestoreError(false); setRestoring(true); setRestoreAttempt((value) => value + 1); }}>Reintentar</button></> : <><h1>Bienvenido de nuevo</h1><p className="login-intro">Ingresá para acceder a tu espacio de trabajo.</p>
         <form className="login-form" onSubmit={login}>
           <label>Correo electrónico <input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>

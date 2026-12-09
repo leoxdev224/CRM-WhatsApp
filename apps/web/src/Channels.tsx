@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from './Icon.js';
+import { summarizeConversations } from './conversation-summary.js';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 
 type Channel = {
@@ -26,7 +28,7 @@ type Connection = { status: string; qr: string | null; exitIp?: string | null; c
 const regions = new Intl.DisplayNames(['es-AR'], { type: 'region' });
 
 const statusLabels: Record<string, string> = {
-  connected: 'Conectado', disconnected: 'Desconectado', revoked: 'Desvinculado',
+  connected: 'Conectada', disconnected: 'Desconectado', revoked: 'Desvinculado',
   awaiting_qr: 'Pendiente de vincular', starting: 'Conectando', qr: 'Esperando escaneo',
   qr_expired: 'QR vencido', needs_new_qr: 'Necesita nuevo QR',
   duplicate: 'Número duplicado', duplicate_cleanup_failed: 'Revisión necesaria',
@@ -92,10 +94,11 @@ function ChannelActions({ channel, onPair, token, refresh }: {
   </div>;
 }
 
-export function ChannelList({ channels, onPair, settings }: {
+export function ChannelList({ channels, onPair, settings, counts }: {
   channels: Channel[];
   onPair: (line: Line) => void;
   settings: { token: string; refresh: () => void };
+  counts?: Record<string, number>;
 }) {
   return <ul className="channel-cards" aria-label="Líneas de WhatsApp">{channels.map((channel) => {
     const status = channel.connection_status;
@@ -108,6 +111,11 @@ export function ChannelList({ channels, onPair, settings }: {
         <span className="channel-state" data-state={status}><span aria-hidden="true" />{label}</span>
       </div>
       {!isExample && <>
+        <dl className="channel-metrics">
+          <div><dt>Puerto</dt><dd>{channel.proxy_sticky_port ?? '—'}</dd></div>
+          <div><dt>IP actual</dt><dd>{channel.proxy_exit_ip ?? '—'}</dd></div>
+          <div><dt>Chats hoy</dt><dd>{counts?.[channel.id] ?? (counts ? 0 : '—')}</dd></div>
+        </dl>
         {channel.proxy_ip_changed_at && channel.proxy_previous_ip && channel.proxy_changed_ip && <p className="channel-ip-alert" role="status">
           Cambió la IP del proxy de <strong>{channel.proxy_previous_ip}</strong> a <strong>{channel.proxy_changed_ip}</strong>
           {' · '}<time dateTime={channel.proxy_ip_changed_at}>{new Date(channel.proxy_ip_changed_at).toLocaleString('es-AR')}</time>
@@ -120,7 +128,6 @@ export function ChannelList({ channels, onPair, settings }: {
 }
 
 function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Line | null; token: string; close: () => void; refresh: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [line, setLine] = useState(initialLine);
   const [step, setStep] = useState(initialLine?.proxy ? 3 : initialLine ? 2 : 1);
   const [name, setName] = useState(initialLine?.name ?? '');
@@ -131,12 +138,6 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
   const [pollId, setPollId] = useState(initialLine?.resume && initialLine.proxy ? initialLine.id : null);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
 
   useEffect(() => {
     if (!pollId) return;
@@ -208,18 +209,19 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
   const scanning = Boolean(pollId);
   const qr = scanning ? connection?.qr : null;
   const country = connection?.countryCode ?? proof?.countryCode;
-  return <dialog ref={dialog} className="channel-dialog" aria-labelledby="pair-title" onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+  return <section className="platform-section channel-wizard" aria-labelledby="pair-title">
     <header className="channel-dialog-header">
       <span className="channel-icon" data-online={connected}><PhoneIcon /></span>
       <div><h2 id="pair-title">{connected ? 'WhatsApp vinculado' : 'Vincular WhatsApp'}</h2>{line && <p>{line.name}</p>}</div>
-      <button type="button" className="channel-dialog-close" aria-label="Cerrar" disabled={busy} onClick={close}>×</button>
+      <button type="button" className="channel-dialog-close" aria-label="Cerrar" disabled={busy} onClick={close}><Icon name="close" /></button>
     </header>
     {connected ? <div className="channel-pair-success">
       <p role="status">La línea ya está conectada. Los mensajes nuevos aparecerán en la bandeja de tu empresa.</p>
       <button type="button" className="button-primary" onClick={close}>Listo</button>
     </div> : <>
       <ol className="channel-steps" aria-label="Pasos de vinculación">
-        {['Nombre', 'Proxy', 'Código QR'].map((label, index) => <li key={label} aria-current={step === index + 1 ? 'step' : undefined}>{label}</li>)}
+        {['Nombre', 'Proxy', 'Código QR'].map((label, index) => <li key={label} data-complete={step > index + 1} aria-current={step === index + 1 ? 'step' : undefined}>
+          <span>{step > index + 1 ? <Icon name="check" /> : index + 1}</span>{label}</li>)}
       </ol>
       {step === 1 && <form className="channel-pair-form" onSubmit={event => {
         event.preventDefault();
@@ -234,14 +236,14 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
         <label>Puerto sticky<input type="number" required min={10000} max={20000} step={1}
           value={port} onChange={event => setPort(event.target.value)} /></label>
         <div className="channel-step-actions">
-          {!line && <button type="button" className="channel-secondary" disabled={busy} onClick={() => { setStep(1); setError(''); }}>Volver</button>}
+          {!line && <button type="button" className="channel-secondary" disabled={busy} onClick={() => { setStep(1); setError(''); }}>Atrás</button>}
           <button type="submit" className="button-primary" disabled={busy || !proxyUrl.trim() || !port}>{busy ? 'Probando…' : 'Probar proxy'}</button>
         </div>
       </form>}
       {step === 3 && proof && <>
         <p className="channel-proxy-result" role="status">
-          {busy || scanning ? 'Conectando por IP ' : 'IP de salida: '}<strong>{connection?.exitIp ?? proof.exitIp}</strong>
-          {country && <> · {regions.of(country)}</>}
+          {busy || scanning ? 'Conectando por IP ' : 'Proxy funcionando · IP de salida '}<strong>{connection?.exitIp ?? proof.exitIp}</strong>
+          {country && <> · {regions.of(country)}</>}{proof.sharedIp === false && <> · No la usa otra línea</>}
         </p>
         {proof.sharedIp && <p className="channel-ip-alert" role="alert">La IP probada coincide con la de otra línea. Podés probar otro puerto sticky.</p>}
         {scanning ? <div className="channel-pair-grid">
@@ -269,7 +271,7 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
       {connection?.status === 'duplicate_cleanup_failed' && <p className="channel-error" role="alert">Revisá y desvinculá el dispositivo desde WhatsApp antes de volver a intentar.</p>}
       {error && <p className="channel-error" role="alert">{error}</p>}
     </>}
-  </dialog>;
+  </section>;
 }
 
 export function Channels({ token }: { token: string }) {
@@ -277,6 +279,27 @@ export function Channels({ token }: { token: string }) {
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [pairing, setPairing] = useState<{ line: Line | null } | null>(null);
+  const [today, setToday] = useState<Record<string, number>>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const dayKey = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }).format(date);
+    async function load() {
+      const counts: Record<string, number> = {};
+      const current = dayKey(new Date());
+      try {
+        await summarizeConversations(token, new URLSearchParams(), controller.signal, chat => {
+          if (!chat.last_message_at || dayKey(new Date(chat.last_message_at)) !== current) return false;
+          counts[chat.channel_account_id] = (counts[chat.channel_account_id] ?? 0) + 1;
+          return true;
+        });
+        if (!controller.signal.aborted) setToday(counts);
+      } catch { if (!controller.signal.aborted) setToday(undefined); }
+      finally { if (!controller.signal.aborted) timer = setTimeout(() => void load(), 30_000); }
+    }
+    void load();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [token]);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
 
   useEffect(() => {
@@ -306,15 +329,24 @@ export function Channels({ token }: { token: string }) {
     <div className="channel-settings-content">
       <header className="channel-overview">
         <span className="channel-overview-icon"><PhoneIcon /></span>
-        <div><h1 id="channel-settings-title">WhatsApp de tu empresa</h1><p>Vinculá tus números por QR para recibir y responder mensajes en la bandeja.</p></div>
-        <button type="button" className="button-primary" disabled={!channels} onClick={() => setPairing({ line: null })}><span aria-hidden="true">＋</span> Vincular WhatsApp</button>
+        <div><h1 id="channel-settings-title">Canales</h1><p>Cada línea se conecta por su propio proxy antes de escanear el QR.</p></div>
+        <button type="button" className="button-primary" disabled={!channels} onClick={() => setPairing({ line: null })}><Icon name="plus" /> Vincular WhatsApp</button>
       </header>
+      <div className="channel-columns">
+      {pairing ? <PairingDialog key={pairing.line?.id ?? 'new'} initialLine={pairing.line} token={token} close={() => setPairing(null)} refresh={refresh} />
+        : <section className="platform-section channel-wizard pending-feature">
+          <span className="channel-icon"><Icon name="channels" /></span>
+          <h2>Vincular una línea</h2>
+          <p>Prepará el nombre, el proxy y el teléfono para escanear el QR.</p>
+        </section>}
+      <div>
       <div className="channel-list-heading"><h2>Tus líneas</h2>{lines.length > 0 && <p>{connected} de {lines.length} {lines.length === 1 ? 'conectada' : 'conectadas'}</p>}</div>
       {error && <p className="channel-error" role="alert">{error} <button type="button" className="channel-secondary" onClick={refresh}>Reintentar</button></p>}
       {!channels && !error && <p role="status">Cargando líneas…</p>}
       {channels?.length === 0 && <div className="channel-empty"><span className="channel-icon"><PhoneIcon /></span><h3>Vinculá tu primera línea</h3><p>Usá el teléfono del negocio para escanear el código QR.</p></div>}
-      {!!channels?.length && <ChannelList channels={channels} settings={{ token, refresh }} onPair={(line) => setPairing({ line })} />}
-      {pairing && <PairingDialog initialLine={pairing.line} token={token} close={() => setPairing(null)} refresh={refresh} />}
+      {!!channels?.length && <ChannelList channels={channels} counts={today} settings={{ token, refresh }} onPair={(line) => setPairing({ line })} />}
+      </div>
+      </div>
     </div>
   </section>;
 }

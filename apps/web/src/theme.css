@@ -1,0 +1,60 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=Manrope:wght@700;800&display=swap');
+
+:root, .theme-root {
+  color-scheme: dark;
+  --bg: #0E1018;
+  --sidebar: #0A0C13;
+  --panel: #131623;
+  --panel-2: #1C2033;
+  --popover: #171A29;
+  --border: #262B40;
+  --text: #ECEEF4;
+  --muted: #9AA0B5;
+  --ok: #4ADE80;
+  --ok-bg: rgba(74,222,128,.10);
+  --warn: #F5B971;
+  --warn-bg: rgba(245,185,113,.12);
+  --danger: #F87171;
+  --danger-bg: rgba(248,113,113,.12);
+  --brand: #E3B54A;
+  --brand-on: #14161F;
+  --brand-dark-ink: #E3B54A;
+  --brand-light-ink: #7D6429;
+  --brand-ink: var(--brand-dark-ink);
+  --selection: color-mix(in srgb, var(--brand) 10%, transparent);
+  --bubble: color-mix(in srgb, var(--brand) 16%, var(--panel));
+  --bubble-border: color-mix(in srgb, var(--brand) 35%, transparent);
+  --shadow: 0 18px 48px rgb(0 0 0 / .24);
+  --radius-control: 8px;
+  --radius-primary: 10px;
+  --radius-card: 14px;
+  --radius-chip: 999px;
+  --control-height: 42px;
+  --surface: var(--panel);
+  --canvas: var(--bg);
+  --line: var(--border);
+  --green: var(--brand-ink);
+  --green-soft: var(--selection);
+  --pine: var(--sidebar);
+}
+.theme-root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #F4F4F1;
+  --sidebar: #FFFFFF;
+  --panel: #FFFFFF;
+  --panel-2: #F0F0EB;
+  --popover: #FFFFFF;
+  --border: #E3E2DB;
+  --text: #151722;
+  --muted: #5C6172;
+  --ok: #166534;
+  --ok-bg: #DCFCE7;
+  --warn: #9A5B00;
+  --warn-bg: #FFF1DC;
+  --danger: #B91C1C;
+  --danger-bg: #FEE2E2;
+  --brand-ink: var(--brand-light-ink);
+  --bubble: color-mix(in srgb, var(--brand) 18%, var(--panel));
+  --bubble-border: color-mix(in srgb, var(--brand) 45%, transparent);
+  --shadow: 0 16px 40px rgb(28 34 50 / .10);
+}

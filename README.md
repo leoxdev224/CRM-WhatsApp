@@ -145,3 +145,9 @@ El modelo inicial, sus estados y reglas de pertenencia están en [docs/data-mode
 PostgreSQL conserva los datos en el volumen `crm-whatsapp_postgres_data`. `npm run db:down` lo conserva. No usar `docker compose down -v` salvo que se quiera **borrar deliberadamente** la base local.
 
 La configuración escucha solo en el equipo local y usa credenciales ficticias de desarrollo. No es una configuración de producción. Mantener las actualizaciones del lockfile, Node.js y el digest de PostgreSQL como cambios explícitos y comprobados.
+
+## Marca por empresa
+
+En **Empresas** (Máster) o **Ajustes** (operador), se puede guardar nombre visible, color y logo PNG o SVG estático. El enlace de acceso incluye el identificador de la empresa y muestra su marca antes de pedir credenciales. El tema claro u oscuro se recuerda por cuenta en el navegador.
+
+Para publicar estos cambios, aplicar la migración 023 y ejecutar `deploy/organization-brand-grants.sql` con el rol SQL de la API. Si hay un proxy inverso, permitir cuerpos de al menos 2 MB en las rutas de marca para que el logo de 1 MB entre codificado en base64. Publicar API y frontend juntos.

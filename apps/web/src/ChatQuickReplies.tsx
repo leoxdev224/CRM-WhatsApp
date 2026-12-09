@@ -102,6 +102,7 @@ export function useChatQuickReplies(token: string, text: string, setText: (text:
       onKeyDown: handleKey,
     },
     suggestions: open && <section className="chat-quick-replies" aria-label="Mensajes rápidos disponibles">
+      <header className="chat-quick-heading"><strong>Mensajes rápidos</strong><span>↑↓ para elegir · Enter para insertar</span></header>
       {!loaded && <p role="status">Cargando comandos…</p>}
       {loaded?.error && <p role="status">{loaded.error}</p>}
       {loaded && !loaded.error && choices.length === 0 && <p role="status">No hay comandos activos que coincidan.</p>}

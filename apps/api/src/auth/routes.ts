@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
 import { registerPlatformRoutes } from './platform.js';
+import { registerBranding } from './branding.js';
 import { registerQuickReplyRoutes } from './quick-replies.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
@@ -150,6 +151,7 @@ export function registerAuth(
   }
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
   registerQuickReplyRoutes(app, pool, requireOperator, requirePlatformAdmin);
+  registerBranding(app, pool, requireOperator, requirePlatformAdmin);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [digest(sessionToken(request)!)]);
