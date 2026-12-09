@@ -13,7 +13,7 @@
     "seed": "node --env-file-if-exists=../../.env --import tsx src/database/seed.ts",
     "set-password": "node --env-file-if-exists=../../.env --import tsx src/auth/set-password.ts",
     "bootstrap-platform-admin": "node --env-file-if-exists=../../.env --import tsx src/auth/bootstrap-platform-admin.ts",
-    "test:integration": "node --env-file-if-exists=../../.env --import tsx --test test/database.test.ts test/auth.integration.test.ts test/ingestion.integration.test.ts test/inbox.integration.test.ts test/conversation.integration.test.ts test/auth-validation.integration.test.ts test/platform.integration.test.ts test/quick-replies.integration.test.ts test/channel-pairing.integration.test.ts test/branding.integration.test.ts"
+    "test:integration": "node --env-file-if-exists=../../.env --import tsx --test test/database.test.ts test/auth.integration.test.ts test/ingestion.integration.test.ts test/inbox.integration.test.ts test/conversation.integration.test.ts test/auth-validation.integration.test.ts test/platform.integration.test.ts test/quick-replies.integration.test.ts test/channel-pairing.integration.test.ts test/branding.integration.test.ts test/diffusion.integration.test.ts"
   },
   "dependencies": {
     "@types/qrcode": "1.5.6",

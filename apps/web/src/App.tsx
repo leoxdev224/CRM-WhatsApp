@@ -8,6 +8,7 @@ import { QuickReplies } from './QuickReplies.js';
 import { BrandEditor, BrandMark } from './Branding.js';
 import { brandStyle, defaultBrand, getBrand } from './brand.js';
 import { Icon } from './Icon.js';
+import { Diffusion } from './Diffusion.js';
 import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
@@ -18,7 +19,7 @@ function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
 }
 
-type View = 'inbox' | 'contacts' | 'channels' | 'quick-replies' | 'campaigns' | 'companies' | 'operators' | 'settings';
+type View = 'inbox' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'campaigns' | 'companies' | 'operators' | 'settings';
 const operatorBrandPath = '/api/organization/brand';
 
 function useTheme(userId: string) {
@@ -74,7 +75,7 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
       { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }]
     : [{ id: 'inbox', label: 'Bandeja', icon: 'inbox' }, { id: 'contacts', label: 'Contactos', icon: 'contacts' },
       { id: 'channels', label: 'Canales', icon: 'channels' }, { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' },
-      { id: 'campaigns', label: 'Campañas', icon: 'campaigns' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }];
+      { id: 'diffusion', label: 'Difusión', icon: 'campaigns' }, { id: 'campaigns', label: 'Campañas', icon: 'campaigns' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }];
 
   return <div className="theme-root app-shell" data-theme={theme.mode} style={brandStyle(brand.color)}>
     <aside className="sidebar">
@@ -98,6 +99,7 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
       {error && <p role="alert" className="global-error workspace-error">{error}</p>}
       {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} userId={userId} /></div>}
       {view === 'channels' && <Channels token={token} />}
+      {view === 'diffusion' && !isMaster && <Diffusion token={token} />}
       {view === 'quick-replies' && <QuickReplies token={token} master={isMaster} />}
       {isMaster && (view === 'companies' || view === 'operators' || view === 'settings') &&
         <div className="platform-workspace"><Platform key={view} token={token} section={view} /></div>}
