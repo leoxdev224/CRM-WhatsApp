@@ -30,7 +30,9 @@ test('se prueba y guarda el proxy antes de generar un QR y se protege la línea 
   t.after(async () => {
     await app.close();
     await pool.query('DELETE FROM security_audit WHERE organization_id=$1', [org]);
+    await pool.query('DELETE FROM conversations WHERE organization_id=$1', [org]);
     await pool.query('DELETE FROM channel_accounts WHERE organization_id=$1', [org]);
+    await pool.query('DELETE FROM contacts WHERE organization_id=$1', [org]);
     await pool.query('DELETE FROM users WHERE id=$1', [actor]);
     await pool.query('DELETE FROM organizations WHERE id=$1', [org]);
     await pool.end();
@@ -60,6 +62,15 @@ test('se prueba y guarda el proxy antes de generar un QR y se protege la línea 
   assert.equal((await app.inject({ method: 'POST', url: path + '/connect', headers })).statusCode, 503);
   assert.equal(starts, 1);
   assert.equal((await pool.query('SELECT connection_status FROM channel_accounts WHERE id=$1', [row.id])).rows[0].connection_status, 'disconnected');
+  const disposable = '/api/channels/' + (await create({})).json().id;
+  const remove = (url: string) => app.inject({ method: 'DELETE', url, headers });
+  assert.equal((await remove(disposable)).statusCode, 204);
+  assert.equal((await remove(disposable)).statusCode, 404);
+  const { rows: [contact] } = await pool.query("INSERT INTO contacts (organization_id,display_name) VALUES ($1,'Prueba') RETURNING id", [org]);
+  await pool.query('INSERT INTO conversations (organization_id,channel_account_id,contact_id,external_id) VALUES ($1,$2,$3,$4)',
+    [org, row.id, contact.id, 'prueba-historial']);
+  assert.equal((await remove(path)).statusCode, 409);
   await pool.query("UPDATE channel_accounts SET connection_status='connected', phone_number='+5491100001001' WHERE id=$1", [row.id]);
   assert.equal((await app.inject({ method: 'PUT', url: path + '/proxy', headers, payload: proxy })).statusCode, 409);
+  assert.equal((await remove(path)).statusCode, 409);
 });

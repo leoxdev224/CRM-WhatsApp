@@ -16,14 +16,21 @@ function hex(channels: number[]) { return '#' + channels.map(c => Math.round(c).
 
 export function brandStyle(color: string | null): CSSProperties {
   const brand = color && /^#[0-9a-f]{6}$/i.test(color) ? color : defaultColor;
-  const lightInk = hex(rgb(brand).map(c => c * .55));
+  const channels = rgb(brand);
+  let lightScale = .55;
+  let lightInk = hex(channels.map(c => c * lightScale));
+  // Include tinted light surfaces, such as selected sidebar rows, in the contrast floor.
+  while (contrast(lightInk, '#DADAD5') < 4.5) {
+    lightScale *= .9;
+    lightInk = hex(channels.map(c => c * lightScale));
+  }
   const darkText = '#14161F';
   const darkInk = contrast(brand, '#24273A') >= 4.5 ? brand : '#ECEEF4';
   return {
     '--brand': brand,
     '--brand-on': contrast(brand, darkText) >= 4.5 ? darkText : contrast(brand, '#FFFFFF') >= 4.5 ? '#FFFFFF' : '#000000',
     '--brand-dark-ink': darkInk,
-    '--brand-light-ink': contrast(lightInk, '#F0F0EB') >= 4.5 ? lightInk : '#151722',
+    '--brand-light-ink': lightInk,
   } as CSSProperties;
 }
 

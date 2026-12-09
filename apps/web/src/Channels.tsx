@@ -65,21 +65,27 @@ function ChannelActions({ channel, onPair, token, refresh }: {
     ? { exitIp: channel.proxy_exit_ip, countryCode: channel.proxy_country_code ?? undefined } : undefined;
   const resume = ['starting', 'qr'].includes(status);
 
-  async function unlink() {
-    if (!window.confirm(`¿Desvincular ${channel.display_name} del CRM? Los chats guardados se conservan.`)) return;
+  async function changeLine() {
+    const confirmation = linked
+      ? `¿Desvincular ${channel.display_name} del CRM? Los chats guardados se conservan.`
+      : `¿Eliminar la línea ${channel.display_name}? Si tiene historial, el CRM la conservará.`;
+    if (!window.confirm(confirmation)) return;
     setBusy(true);
     setFeedback(null);
     try {
-      const response = await fetch(`/api/channels/${channel.id}/disconnect`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
-      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'No se pudo desvincular la línea.');
-      setFeedback({
+      const base = `/api/channels/${channel.id}`;
+      const response = await fetch(linked ? base + '/disconnect' : base, {
+        method: linked ? 'POST' : 'DELETE', headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'No se pudo actualizar la línea.');
+      if (linked) setFeedback({
         text: response.headers.get('X-WhatsApp-Unlink') === 'remote-requested'
           ? 'WhatsApp desvinculado.'
           : 'Desvinculado del CRM. Si la sesión sigue en WhatsApp, quitála desde Dispositivos vinculados en tu teléfono.',
       });
       refresh();
     } catch (failure) {
-      setFeedback({ text: failure instanceof Error ? failure.message : 'No se pudo desvincular la línea.', error: true });
+      setFeedback({ text: failure instanceof Error ? failure.message : 'No se pudo actualizar la línea.', error: true });
     } finally { setBusy(false); }
   }
 
@@ -88,7 +94,9 @@ function ChannelActions({ channel, onPair, token, refresh }: {
       onClick={() => onPair({ id: channel.id, name: channel.display_name, proxy, linked, resume, port: channel.proxy_sticky_port ?? undefined })}>
       {resume ? 'Ver QR' : linked && !['needs_new_qr', 'qr_expired'].includes(status) ? 'Reconectar' : 'Vincular por QR'}
     </button>}
-    {(status !== 'revoked' || linked) && <button type="button" className="channel-danger" disabled={busy} onClick={() => void unlink()}>Desvincular WhatsApp</button>}
+    <button type="button" className="channel-danger" disabled={busy || (!linked && resume)} onClick={() => void changeLine()}>
+      {linked ? 'Desvincular WhatsApp' : 'Eliminar línea'}
+    </button>
     {linked && !proxy && status !== 'connected' && <p className="channel-error">Desvinculá la línea para configurar un proxy probado y volver a vincularla.</p>}
     {feedback && <p className={feedback.error ? 'channel-error' : ''} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
   </div>;
@@ -236,7 +244,12 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
         <label>Puerto sticky<input type="number" required min={10000} max={20000} step={1}
           value={port} onChange={event => setPort(event.target.value)} /></label>
         <div className="channel-step-actions">
-          {!line && <button type="button" className="channel-secondary" disabled={busy} onClick={() => { setStep(1); setError(''); }}>Atrás</button>}
+          <button type="button" className="channel-secondary" disabled={busy} onClick={() => {
+            setError('');
+            if (line?.proxy) { setProof(line.proxy); setStep(3); }
+            else if (line) close();
+            else setStep(1);
+          }}>Atrás</button>
           <button type="submit" className="button-primary" disabled={busy || !proxyUrl.trim() || !port}>{busy ? 'Probando…' : 'Probar proxy'}</button>
         </div>
       </form>}

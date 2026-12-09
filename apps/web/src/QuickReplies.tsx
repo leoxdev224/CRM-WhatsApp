@@ -117,7 +117,8 @@ export function QuickReplies({ token, master }: { token: string; master: boolean
         <div><h1>Mensajes rápidos</h1><p>Escribí / en cualquier chat para insertarlos.</p></div>
         <button type="button" className="button-primary" onClick={() => edit(null)} disabled={busy || !path}><Icon name="plus" /> Nuevo comando</button>
       </header>
-      <section className="platform-section">
+      <div className="quick-layout" data-editing={Boolean(editing)}>
+      <section className="platform-section quick-list">
         {master && !!organizations?.length && <label className="platform-select">Empresa
           <select value={selected} disabled={busy || Boolean(editing)} onChange={event => {
             setReplies(null);
@@ -142,8 +143,8 @@ export function QuickReplies({ token, master }: { token: string; master: boolean
           <table className="quick-table">
             <thead><tr><th scope="col">Comando</th><th scope="col">Nombre</th><th scope="col">Mensaje</th><th scope="col">Estado</th><th scope="col">Acciones</th></tr></thead>
             <tbody>{visible.map((reply) => <tr key={reply.id}>
-              <th scope="row"><code>{reply.command}</code></th><td>{reply.name}</td>
-              <td><span className="quick-preview">{reply.message}</span></td>
+              <th scope="row"><code title={reply.command}>{reply.command}</code></th><td>{reply.name}</td>
+              <td><span className="quick-preview" title={reply.message}>{reply.message}</span></td>
               <td><span className="quick-status" data-active={reply.active}>{reply.active ? 'Activo' : 'Inactivo'}</span></td>
               <td><div className="platform-row-actions">
                 <button type="button" className="platform-action" disabled={busy} onClick={() => edit(reply)} aria-label={`Editar ${reply.command}`}>Editar</button>
@@ -154,6 +155,7 @@ export function QuickReplies({ token, master }: { token: string; master: boolean
         </div>}
       </section>
       {editing && <ReplyDialog reply={editing.reply} busy={busy} error={formError} onClose={() => setEditing(null)} onSave={data => void save(data)} />}
+      </div>
     </div>
   </section>;
 }

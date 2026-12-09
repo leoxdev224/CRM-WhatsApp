@@ -39,7 +39,14 @@ test('marca por organización, alcance de operadores y Máster y validación de 
   assert.equal((await read(local)).statusCode, 401);
   assert.equal((await read(local, 0)).json().brand.color, null);
   assert.equal((await save(local, 0, { ...update, logo: svg('<script>alert(1)</script>') })).statusCode, 400);
-  assert.equal((await save(local, 0, { ...update, logo: svg('<rect onclick="run()" width="40" height="40"/>') })).statusCode, 400);
+  const malicious = svg('<rect onclick="run()" width="40" height="40" fill="url(https://external.test/pixel)"/>' +
+    '<script>alert(1)</script><foreignObject><html xmlns="http://www.w3.org/1999/xhtml">x</html></foreignObject>' +
+    '<a href="https://external.test/"><circle r="10"/></a>');
+  const cleaned = await save(local, 0, { ...update, logo: malicious });
+  assert.equal(cleaned.statusCode, 200);
+  const sanitized = Buffer.from(cleaned.json().brand.logo.split(',')[1], 'base64').toString();
+  assert.match(sanitized, /<rect width="40" height="40"\/>/);
+  assert.doesNotMatch(sanitized, /script|onclick|foreignObject|external\.test|href|<circle/i);
   assert.equal((await save(local, 0, { ...update, color: 'red' })).statusCode, 400);
   const saved = await save(local, 0, { ...update, organizationId: orgs[1] });
   assert.equal(saved.statusCode, 200);
