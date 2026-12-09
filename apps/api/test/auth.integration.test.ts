@@ -98,7 +98,13 @@ test('sesiones y permisos aíslan organizaciones y roles', async (t) => {
   assert.equal((await pool.query('SELECT 1 FROM conversations WHERE id=$1', [historicalChat.rows[0].id])).rowCount, 1);
   assert.equal((await app.inject({ method: 'POST', url: `/api/channels/${channel}/disconnect`, headers: adminHeaders })).statusCode, 204);
   const firstChannel = randomUUID();
-  await pool.query("INSERT INTO channel_accounts (id, organization_id, display_name, phone_number, provider_account_id, connection_type, connection_status) VALUES ($1,$2,'Existente','+5491100099999','5491100099999@s.whatsapp.net','whatsapp_web','connected')", [firstChannel, org]);
+  await pool.query(`UPDATE channel_accounts SET proxy_encrypted='cifrado', proxy_exit_ip='203.0.113.50',
+    proxy_checked_at=now(), proxy_label='socks5://gw.dataimpulse.com:18281' WHERE id=$1`, [channel]);
+  await pool.query(`INSERT INTO channel_accounts
+    (id, organization_id, display_name, phone_number, provider_account_id, connection_type, connection_status,
+      proxy_encrypted, proxy_label, proxy_exit_ip, proxy_checked_at)
+    VALUES ($1,$2,'Existente','+5491100099999','5491100099999@s.whatsapp.net','whatsapp_web','connected',
+      'cifrado','socks5://gw.dataimpulse.com:18282','203.0.113.51',now())`, [firstChannel, org]);
   let unlinkCalls = 0;
   assert.equal(await claimAccount(pool, channel, '5491100099999@s.whatsapp.net', '+5491100099999', async () => { unlinkCalls++; }), 'duplicate');
   assert.equal(unlinkCalls, 1);

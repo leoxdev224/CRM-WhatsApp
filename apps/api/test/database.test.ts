@@ -195,3 +195,57 @@ test('la migración quita la asignación de Citycrm y conserva otros responsable
     await pool.end();
   }
 });
+
+test('Prueba1 deja de figurar conectada y PostgreSQL exige un proxy probado', async () => {
+  const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE TEMP TABLE channel_accounts (
+      display_name text, connection_type text, connection_status text, phone_number text,
+      proxy_sticky_port integer, proxy_encrypted text, proxy_exit_ip text, proxy_checked_at timestamptz, proxy_label text
+    )`);
+    await client.query(`INSERT INTO channel_accounts VALUES
+      ('Prueba1','whatsapp_web','connected','+5491100001001',NULL,NULL,NULL,NULL,NULL),
+      ('Etiquetado sin SOCKS5','whatsapp_web','connected',NULL,18310,'cifrado','203.0.113.40',now(),NULL),
+      ('Con proxy','whatsapp_web','connected',NULL,18311,'cifrado','203.0.113.41',now(),'socks5://gw.dataimpulse.com:18311'),
+      ('Ejemplo','demo','connected',NULL,NULL,NULL,NULL,NULL,NULL)`);
+    await client.query(await readFile(new URL('../db/migrations/024_whatsapp_connected_requires_proxy.sql', import.meta.url), 'utf8'));
+    const { rows } = await client.query('SELECT display_name,connection_status,phone_number FROM channel_accounts ORDER BY display_name COLLATE "C"');
+    assert.deepEqual(rows, [
+      { display_name: 'Con proxy', connection_status: 'connected', phone_number: null },
+      { display_name: 'Ejemplo', connection_status: 'connected', phone_number: null },
+      { display_name: 'Etiquetado sin SOCKS5', connection_status: 'disconnected', phone_number: null },
+      { display_name: 'Prueba1', connection_status: 'disconnected', phone_number: '+5491100001001' },
+    ]);
+    await assert.rejects(client.query("UPDATE channel_accounts SET connection_status='connected' WHERE display_name='Prueba1'"),
+      { code: '23514', constraint: 'channel_accounts_whatsapp_connected_requires_proxy' });
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
+});
+
+test('al arrancar, la API limpia estados sin socket y conserva las líneas desvinculadas', async (t) => {
+  const pool = new pg.Pool({ max: 1, connectionTimeoutMillis: 3000 });
+  const app = buildApp(pool);
+  t.after(() => app.close());
+  await pool.query(`CREATE TEMP TABLE channel_accounts (
+    display_name text, connection_type text, connection_status text, needs_new_qr boolean
+  )`);
+  await pool.query(`INSERT INTO channel_accounts VALUES
+    ('Con proxy','whatsapp_web','connected',false),
+    ('QR anterior','whatsapp_web','awaiting_qr',false),
+    ('Revocada','whatsapp_web','revoked',true),
+    ('Demostración','demo','connected',false)`);
+  await app.ready();
+  const { rows } = await pool.query(`SELECT display_name,connection_status,needs_new_qr
+    FROM channel_accounts ORDER BY display_name COLLATE "C"`);
+  assert.deepEqual(rows, [
+    { display_name: 'Con proxy', connection_status: 'disconnected', needs_new_qr: false },
+    { display_name: 'Demostración', connection_status: 'connected', needs_new_qr: false },
+    { display_name: 'QR anterior', connection_status: 'disconnected', needs_new_qr: false },
+    { display_name: 'Revocada', connection_status: 'revoked', needs_new_qr: true },
+  ]);
+});
