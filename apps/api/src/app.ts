@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { registerAuth } from './auth/routes.js';
 import { WhatsAppManager } from './whatsapp/manager.js';
 import { WhatsAppIngestion } from './whatsapp/ingestion.js';
+import { ChannelDiffusions } from './whatsapp/diffusions.js';
 
 export function buildApp(pool: Pool) {
   const app = Fastify({ logger: true, logController: new Fastify.LogController({ disableRequestLogging: true }) });
@@ -27,10 +28,12 @@ export function buildApp(pool: Pool) {
   const reportError = (code: string) => app.log.error({ code }, 'Error en procesamiento de WhatsApp');
   const ingestion = new WhatsAppIngestion(pool, reportError);
   const whatsapp = new WhatsAppManager(pool, ingestion, reportError);
+  const diffusion = new ChannelDiffusions(pool, whatsapp, reportError);
   registerAuth(app, pool, whatsapp);
   app.addHook('onReady', async () => {
     await whatsapp.synchronizeOnStartup().catch(() => reportError('whatsapp_startup_state_sync_failed'));
     ingestion.start();
+    diffusion.start();
   });
 
   app.get('/api/ready', async (request, reply) => {
@@ -44,6 +47,6 @@ export function buildApp(pool: Pool) {
     }
   });
 
-  app.addHook('onClose', async () => { await whatsapp.close(); await ingestion.stop(); await pool.end(); });
+  app.addHook('onClose', async () => { await diffusion.stop(); await whatsapp.close(); await ingestion.stop(); await pool.end(); });
   return app;
 }

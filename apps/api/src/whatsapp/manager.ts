@@ -118,6 +118,15 @@ export class WhatsAppManager {
     }
   }
 
+  async sendBetweenLines(sender: string, senderJid: string, recipient: string, recipientJid: string, text: string, messageId: string) {
+    const owns = (id: string, jid: string) => {
+      const entry = this.entries.get(id);
+      return entry?.state === 'connected' && entry.socket?.user?.id && jidNormalizedUser(entry.socket.user.id) === jid;
+    };
+    if (!owns(sender, senderJid) || !owns(recipient, recipientJid)) throw new Error('Las líneas de difusión cambiaron de estado.');
+    return this.sendText(sender, recipientJid, text, messageId);
+  }
+
   async sendText(id: string, jid: string, text: string, messageId: string) {
     const entry = this.entries.get(id);
     if (!entry?.socket || entry.state !== 'connected') throw new Error('Canal desconectado');

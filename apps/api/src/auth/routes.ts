@@ -5,6 +5,7 @@ import { verifyPassword } from './password.js';
 import { registerPlatformRoutes } from './platform.js';
 import { registerBranding } from './branding.js';
 import { registerQuickReplyRoutes } from './quick-replies.js';
+import { registerDiffusion } from './diffusions.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
@@ -60,6 +61,7 @@ export function registerAuth(
     'POST /api/channels': 'channel.create', 'POST /api/channels/:id/connect': 'channel.connect',
     'POST /api/channels/:id/disconnect': 'channel.disconnect', 'DELETE /api/channels/:id': 'channel.delete', 'PUT /api/channels/:id/proxy': 'channel.proxy.update',
     'PATCH /api/conversations/:id': 'conversation.update', 'POST /api/conversations/:id/notes': 'note.create',
+    'PUT /api/diffusion': 'diffusion.configure', 'POST /api/diffusion/start': 'diffusion.start', 'POST /api/diffusion/pause': 'diffusion.pause',
     'POST /api/conversations/:id/messages': 'message.send', 'GET /api/audit': 'audit.read',
   };
   app.addHook('onSend', async (request, reply, payload) => {
@@ -151,6 +153,7 @@ export function registerAuth(
   }
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
   registerQuickReplyRoutes(app, pool, requireOperator, requirePlatformAdmin);
+  registerDiffusion(app, pool, requireOperator);
   registerBranding(app, pool, requireOperator, requirePlatformAdmin);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {

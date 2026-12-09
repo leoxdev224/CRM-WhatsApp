@@ -539,3 +539,18 @@ button:is(.platform-action,.channel-secondary,.channel-danger,.chat-back,.chat-d
 .brand-demo-content { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 10px; min-width: 0; padding: 9px; }
 .brand-demo-button { background: var(--brand); color: var(--brand-on); }
 .brand-demo-content .quick-bubble { width: auto; padding: 8px; font-size: .78rem; }
+
+.diffusion-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(235px, 1fr); gap: 16px; align-items: start; }
+.diffusion-lines { display: grid; gap: 7px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.diffusion-lines legend { margin-bottom: 8px; font-weight: 750; }
+.diffusion-lines label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.diffusion-lines input[type='checkbox'] { width: 18px; min-height: 18px; accent-color: var(--brand); }
+.diffusion-lines strong, .diffusion-lines small { display: block; overflow-wrap: anywhere; }
+.diffusion-lines small, .diffusion-hint, .diffusion-line-state { color: var(--muted); }
+.diffusion-hint { margin: 0; font-size: .85rem; }
+.diffusion-line-state { font-size: .75rem; }
+.diffusion-interval { max-width: 210px; }
+.diffusion-status h2 { display: flex; align-items: center; gap: 8px; }
+.diffusion-status-value { color: var(--brand-ink); font-weight: 750; }
+.diffusion-status button + p { margin-top: 12px; }
+@media (max-width: 940px) { .diffusion-layout { grid-template-columns: minmax(0, 1fr); } }
