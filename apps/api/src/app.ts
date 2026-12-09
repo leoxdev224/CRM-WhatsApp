@@ -28,11 +28,15 @@ export function buildApp(pool: Pool) {
   const ingestion = new WhatsAppIngestion(pool, reportError);
   const whatsapp = new WhatsAppManager(pool, ingestion, reportError);
   registerAuth(app, pool, whatsapp);
-  app.addHook('onReady', async () => { ingestion.start(); });
+  app.addHook('onReady', async () => {
+    await whatsapp.synchronizeOnStartup().catch(() => reportError('whatsapp_startup_state_sync_failed'));
+    ingestion.start();
+  });
 
   app.get('/api/ready', async (request, reply) => {
     try {
       await pool.query('SELECT 1');
+      await whatsapp.synchronizeOnStartup();
       return { status: 'ok', database: 'connected' };
     } catch {
       request.log.error({ code: 'database_unavailable' }, 'PostgreSQL no está disponible');

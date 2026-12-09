@@ -136,3 +136,30 @@ test('un sticky anterior probado por IP completa el país en la nueva verificaci
   assert.equal(manager.get(channel).countryCode, 'AR');
   assert.ok(queries.some(({ sql, params }) => sql.includes('proxy_country_code') && params[3] === 'AR'));
 });
+
+test('un pedido de reinicio de Baileys persiste la desconexión antes de abrir otro socket', async (t) => {
+  const { manager, events, queries } = setup(t, { linked: true });
+  await manager.start(channel);
+  events[0]!.emit('connection.update', { connection: 'open' });
+  // The close can arrive while claimAccount is still saving the open.
+  events[0]!.emit('connection.update', {
+    connection: 'close', lastDisconnect: { error: { output: { statusCode: DisconnectReason.restartRequired } } },
+  });
+  await settle();
+  const connected = queries.findIndex(({ sql }) => sql.includes("SET phone_number=$2") && sql.includes("connection_status='connected'"));
+  const disconnected = queries.findIndex(({ sql }) => sql.includes("SET connection_status='disconnected'"));
+  const nextProxy = queries.findLastIndex(({ sql }) => sql.includes('SELECT proxy_encrypted'));
+  assert.ok(connected >= 0 && connected < disconnected && disconnected < nextProxy);
+  assert.equal(events.length, 2);
+  assert.equal(manager.get(channel).state, 'starting');
+});
+
+test('al apagar se persiste que el socket dejó de estar conectado', async (t) => {
+  const { manager, events, queries } = setup(t, { linked: true });
+  await manager.start(channel);
+  events[0]!.emit('connection.update', { connection: 'open' });
+  await settle();
+  await manager.close();
+  assert.equal(manager.get(channel).state, 'disconnected');
+  assert.ok(queries.some(({ sql, params }) => sql.includes("SET connection_status='disconnected'") && params[0] === channel));
+});
