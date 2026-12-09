@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
+import { Icon } from './Icon.js';
+import { summarizeConversations } from './conversation-summary.js';
 import { Chat } from './Chat.js';
 import { contactTitle, inboxTime, initials } from './chat-display.js';
 
 type Conversation = {
   id: string; kind: string; contact_name: string; contact_phone: string | null;
   channel_name: string; channel_phone: string | null; status: string; operator_name: string | null;
+  assigned_user_id?: string | null;
   last_message: string | null; last_message_type: string | null; last_message_direction: string | null; last_message_at: string | null;
 };
 type Option = { id: string; display_name: string; phone_number?: string | null };
@@ -23,14 +26,16 @@ export function ConversationList({ conversations, onSelect, selected }: { conver
         <span className="conversation-content">
           <span className="conversation-primary"><strong>{title}</strong>{item.last_message_at && <time className="conversation-time" dateTime={item.last_message_at}>{inboxTime(item.last_message_at)}</time>}</span>
           <span className="conversation-preview">{item.last_message_direction === 'outgoing' ? 'Vos: ' : ''}{item.last_message || (item.last_message_type ? messageTypes[item.last_message_type] ?? 'Mensaje' : 'Sin mensajes')}</span>
-          <span className="conversation-meta"><span>{item.channel_name}</span><span className="conversation-status" data-status={item.status}>{state}</span></span>
+          <span className="conversation-meta"><span className="line-chip">{item.channel_name}</span>
+            {(item.assigned_user_id === null || (!item.assigned_user_id && !item.operator_name)) && <span className="unassigned-chip">Sin asignar</span>}
+            <span className="conversation-status" data-status={item.status}>{state}</span></span>
         </span>
       </button>
     </li>;
   })}</ul>;
 }
 
-export function Inbox({ token }: { token: string }) {
+export function Inbox({ token, userId }: { token: string; userId?: string }) {
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
   const [channel, setChannel] = useState('');
@@ -45,6 +50,27 @@ export function Inbox({ token }: { token: string }) {
   const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [operatorFilterOpen, setOperatorFilterOpen] = useState(false);
+  const [counts, setCounts] = useState<{ all: number; unassigned: number; mine: number }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function count() {
+      const totals = { all: 0, unassigned: 0, mine: 0 };
+      try {
+        await summarizeConversations(token, new URLSearchParams({ search: debounced, channel, status }), controller.signal, item => {
+          totals.all++;
+          if (!item.assigned_user_id) totals.unassigned++;
+          else if (item.assigned_user_id === userId) totals.mine++;
+          return true;
+        });
+        if (!controller.signal.aborted) setCounts(totals);
+      } catch { if (!controller.signal.aborted) setCounts(undefined); }
+      finally { if (!controller.signal.aborted) timer = setTimeout(() => void count(), 30_000); }
+    }
+    setCounts(undefined);
+    void count();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [token, debounced, channel, status, userId, retry]);
   useEffect(() => { const timer = window.setTimeout(() => { setDebounced(search); setPage(0); }, 300); return () => window.clearTimeout(timer); }, [search]);
   useEffect(() => {
     const controller = new AbortController();
@@ -75,9 +101,18 @@ export function Inbox({ token }: { token: string }) {
 
   return <section className={`inbox${selected ? ' inbox-has-selection' : ''}`} aria-label="Bandeja de conversaciones">
     <section className="inbox-queue" aria-labelledby="inbox-title">
-      <header className="inbox-header"><h1 id="inbox-title">Bandeja</h1></header>
+      <header className="inbox-header inbox-title-row"><h1 id="inbox-title">Bandeja</h1>
+        <button className="platform-action" type="button" disabled title="El inicio de chats todavía no está disponible"><Icon name="plus" /> Nuevo chat</button>
+      </header>
       <div className="inbox-filters">
-        <label className="inbox-search"><span className="sr-only">Buscar contacto</span><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" placeholder="Buscar nombre o número" maxLength={100} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <label className="inbox-search"><span className="sr-only">Buscar contacto</span><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" placeholder="Buscar por nombre o número" maxLength={100} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        <div className="inbox-chips">
+          {[{ label: 'Todos', value: '', count: counts?.all }, { label: 'Sin asignar', value: 'unassigned', count: counts?.unassigned },
+            ...(userId ? [{ label: 'Míos', value: userId, count: counts?.mine }] : [])].map(chip =>
+            <button key={chip.label} type="button" aria-pressed={operator === chip.value} onClick={() => { setOperator(chip.value); setPage(0); }}>
+              {chip.label}{chip.count !== undefined && <small>{chip.count}</small>}
+            </button>)}
+        </div>
         <label><span className="sr-only">Línea</span><select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); }}><option value="">Todas las líneas</option>{options?.channels.map((item) => <option key={item.id} value={item.id}>{item.display_name}{item.phone_number ? ` · ${item.phone_number}` : ''}</option>)}</select></label>
         <label><span className="sr-only">Estado</span><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}><option value="">Estado</option>{Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
         <button type="button" className="filter-toggle" aria-label="Filtro de responsable" aria-controls="operator-filter" aria-expanded={operatorFilterOpen} data-active={Boolean(operator)} title="Filtro de responsable" onClick={() => setOperatorFilterOpen((open) => !open)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h8m4 0h6M3 17h4m4 0h10"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>

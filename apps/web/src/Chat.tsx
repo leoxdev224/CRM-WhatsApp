@@ -1,3 +1,4 @@
+import { Icon } from './Icon.js';
 import { ConversationDetails } from './ConversationDetails.js';
 import { useChatQuickReplies } from './ChatQuickReplies.js';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -39,6 +40,7 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
   const [uncertain, setUncertain] = useState(false);
   const [retry, setRetry] = useState(0);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const followNewest = useRef(true);
   const path = `/api/conversations/${id}/messages`;
@@ -100,10 +102,11 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
   return <div className={`chat-workspace${detailsOpen ? ' chat-details-open' : ''}`}>
     <section className="chat-panel" aria-label="Conversación">
       <header className="chat-header">
-        <button type="button" className="chat-back" aria-label="Volver a la bandeja" onClick={onBack}>←</button>
+        <button type="button" className="chat-back" aria-label="Volver a la bandeja" onClick={onBack}><Icon name="back" /></button>
         {conversation && <>
           <span className="conversation-avatar chat-avatar" aria-hidden="true">{initials(title)}</span>
-          <div className="chat-heading"><h2>{title}</h2><p>Respondés desde <strong>{conversation.channel_name}</strong></p></div>
+          <div className="chat-heading"><h2>{title}</h2><p>{conversation.contact_phone && <>•••• {conversation.contact_phone.slice(-4)} <span aria-hidden="true">·</span> </>}vía <strong>{conversation.channel_name}</strong></p></div>
+          <div ref={setToolbar} className="chat-toolbar" />
           <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls="chat-details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
         </>}
       </header>
@@ -119,11 +122,11 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
         {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
         {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}>
           <label className="sr-only" htmlFor="chat-reply">Tu respuesta</label>
-          <div><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" disabled={busy || uncertain || !text.trim()}>{busy ? 'Enviando…' : 'Enviar'}</button></div>
+          <div><button type="button" className="platform-action attach-button" aria-label="Adjuntar" disabled title="Adjuntar archivos todavía no está disponible"><svg className="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9" /></svg></button><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" aria-label="Enviar" disabled={busy || uncertain || !text.trim()}>{busy ? 'Enviando…' : <><span>Enviar</span><Icon name="send" /></>}</button></div>
         </form> : <p className="chat-empty">Este canal de ejemplo no permite enviar mensajes.</p>}
         </div>
       </>}
     </section>
-    {data && <ConversationDetails token={token} id={id} conversation={data.conversation} refresh={() => setRetry((value) => value + 1)} />}
+    {data && <ConversationDetails token={token} id={id} conversation={data.conversation} toolbar={toolbar} refresh={() => setRetry((value) => value + 1)} />}
   </div>;
 }

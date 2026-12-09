@@ -19,6 +19,8 @@ server {
     add_header Referrer-Policy no-referrer always;
     root /srv/crm/web;
     location /api/ {
+        # El logo de hasta 1 MB cabe en su representación JSON base64.
+        client_max_body_size 2m;
         proxy_pass http://127.0.0.1:3002;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;

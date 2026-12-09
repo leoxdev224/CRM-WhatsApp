@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { verifyPassword } from './password.js';
 import { registerPlatformRoutes } from './platform.js';
+import { registerBranding } from './branding.js';
 import { registerQuickReplyRoutes } from './quick-replies.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
@@ -57,7 +58,7 @@ export function registerAuth(
   const auditedRoutes: Record<string, string> = {
     'POST /api/auth/login': 'login', 'POST /api/auth/logout': 'logout',
     'POST /api/channels': 'channel.create', 'POST /api/channels/:id/connect': 'channel.connect',
-    'POST /api/channels/:id/disconnect': 'channel.disconnect', 'PUT /api/channels/:id/proxy': 'channel.proxy.update',
+    'POST /api/channels/:id/disconnect': 'channel.disconnect', 'DELETE /api/channels/:id': 'channel.delete', 'PUT /api/channels/:id/proxy': 'channel.proxy.update',
     'PATCH /api/conversations/:id': 'conversation.update', 'POST /api/conversations/:id/notes': 'note.create',
     'POST /api/conversations/:id/messages': 'message.send', 'GET /api/audit': 'audit.read',
   };
@@ -150,6 +151,7 @@ export function registerAuth(
   }
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
   registerQuickReplyRoutes(app, pool, requireOperator, requirePlatformAdmin);
+  registerBranding(app, pool, requireOperator, requirePlatformAdmin);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {
     await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [digest(sessionToken(request)!)]);
@@ -419,6 +421,23 @@ export function registerAuth(
       throw error;
     }
     return reply.code(200).send({ proxy: proof });
+  });
+  app.delete('/api/channels/:id', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const retained = { error: 'Solo se puede eliminar una línea sin vincular, sin sesión activa y sin historial.' };
+    if (whatsapp.isActive(id)) return reply.code(409).send(retained);
+    try {
+      const deleted = await pool.query(`DELETE FROM channel_accounts a WHERE a.id=$1 AND a.organization_id=$2
+        AND a.connection_type='whatsapp_web' AND a.connection_status IN ('disconnected','revoked')
+        AND a.phone_number IS NULL AND a.provider_account_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM whatsapp_auth_state s WHERE s.channel_account_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.channel_account_id=a.id AND c.organization_id=a.organization_id)`,
+        [id, request.principal!.organization_id]);
+      return deleted.rowCount ? reply.code(204).send() : reply.code(409).send(retained);
+    } catch (error) {
+      if ((error as { code?: string }).code === '23503') return reply.code(409).send(retained);
+      throw error;
+    }
   });
   app.post('/api/channels/:id/disconnect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     try {

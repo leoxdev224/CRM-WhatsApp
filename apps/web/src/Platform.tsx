@@ -1,3 +1,4 @@
+import { BrandEditor } from './Branding.js';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
@@ -57,7 +58,7 @@ async function request<Data>(token: string, url: string, init: RequestInit = {})
   return data as Data;
 }
 
-export function Platform({ token }: { token: string }) {
+export function Platform({ token, section = 'companies' }: { token: string; section?: 'companies' | 'operators' | 'settings' }) {
   const [organizations, setOrganizations] = useState<Organization[] | null>(null);
   const [selected, setSelected] = useState('');
   const [team, setTeam] = useState<{ operators: Operator[] } | null>(null);
@@ -83,13 +84,13 @@ export function Platform({ token }: { token: string }) {
   }, [token, revision]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || section !== 'operators') return;
     const controller = new AbortController();
     void request<{ operators: Operator[] }>(token, `${orgPath}/operators`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setTeam(data); })
       .catch(failure => { if (!controller.signal.aborted) report(failure); });
     return () => controller.abort();
-  }, [token, selected, orgPath, revision]);
+  }, [token, selected, orgPath, revision, section]);
 
   function select(id: string) { setSelected(id); setTeam(null); setResetting(''); setNotice(''); setError(''); }
 
@@ -152,17 +153,18 @@ export function Platform({ token }: { token: string }) {
   }
 
   return <section className="platform" aria-labelledby="platform-title">
-    <header className="inbox-header"><h1 id="platform-title">Empresas</h1></header>
-    <section className="platform-section" aria-labelledby="company-create">
+    <header className="inbox-header"><h1 id="platform-title">{section === 'companies' ? 'Empresas' : section === 'operators' ? 'Operadores' : 'Ajustes'}</h1>
+      <p>{section === 'companies' ? 'Administrá tus espacios de trabajo y su identidad visual.' : section === 'operators' ? 'Gestioná el acceso y las contraseñas por empresa.' : 'Personalizá la identidad visual de una empresa.'}</p></header>
+    {section === 'companies' && <section className="platform-section" aria-labelledby="company-create">
       <h2 id="company-create">Crear empresa</h2>
       <form className="channel-form" onSubmit={create}>
         <label>Nombre<input name="name" required maxLength={100} /></label>
         <label>Identificador<input name="slug" required maxLength={64} pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="ej. ventas-norte" /></label>
         <button className="button-primary" disabled={busy}>Crear empresa</button>
       </form>
-    </section>
+    </section>}
     <section className="platform-section" aria-labelledby="company-users">
-      <h2 id="company-users">Usuarios por empresa</h2>
+      <h2 id="company-users">{section === 'operators' ? 'Usuarios por empresa' : 'Seleccionar empresa'}</h2>
       {organizations === null && !error && <p role="status">Cargando empresas…</p>}
       {organizations?.length === 0 && <p>No hay empresas registradas.</p>}
       {!!organizations?.length && <div className="platform-company-controls">
@@ -171,11 +173,11 @@ export function Platform({ token }: { token: string }) {
             {organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
           </select>
         </label>
-        {active && <button type="button" className="platform-action platform-action-danger" disabled={busy} onClick={() => removeCompany(active)}>Eliminar empresa</button>}
+        {section === 'companies' && active && <button type="button" className="platform-action platform-action-danger" disabled={busy} onClick={() => removeCompany(active)}>Eliminar empresa</button>}
       </div>}
-      {active?.status === 'active' && <CreateOperatorForm key={`${selected}-${formVersion}`} busy={busy} onSubmit={createOperator} />}
-      {selected && !team && !error && <p role="status">Cargando equipo…</p>}
-      {team && <>
+      {section === 'operators' && active?.status === 'active' && <CreateOperatorForm key={`${selected}-${formVersion}`} busy={busy} onSubmit={createOperator} />}
+      {section === 'operators' && selected && !team && !error && <p role="status">Cargando equipo…</p>}
+      {section === 'operators' && team && <>
         <h3>Operadores</h3>
         {team.operators.length === 0 ? <p>Todavía no hay operadores.</p> : <ul className="platform-list">
           {team.operators.map(user => <li key={user.id}>
@@ -201,5 +203,6 @@ export function Platform({ token }: { token: string }) {
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="global-error">{error}</p>}
     </section>
+    {section !== 'operators' && active && <BrandEditor key={active.id} path={`${orgPath}/brand`} token={token} />}
   </section>;
 }

@@ -65,11 +65,11 @@ test('canales muestra cada línea una vez con su estado y opciones avanzadas', (
   ]} />);
   assert.equal(html.match(/Ventas/g)?.length, 1);
   assert.equal(html.match(/\+5491100000001/g)?.length, 1);
-  assert.match(html, /Conectado/);
+  assert.match(html, /Conectada/);
   assert.match(html, /Reconectar/);
   assert.match(html, /Desvinculá la línea para configurar un proxy probado/);
   assert.match(html, /<summary>Configuración avanzada<\/summary>/);
-  assert.match(renderToStaticMarkup(<Channels token="prueba" />), /WhatsApp de tu empresa/);
+  assert.match(renderToStaticMarkup(<Channels token="prueba" />), /Cada línea se conecta por su propio proxy/);
 });
 
 test('Canales muestra la alerta de IP, QR vencido y nueva vinculación', () => {
@@ -109,4 +109,14 @@ test('el buscador usa texto sin acentos ni mayúsculas y excluye comandos inacti
     { id: 'tres', name: 'Colegio', command: '/colégio', message, active: true },
   ];
   assert.deepEqual(matchQuickReplies(commands, 'É').map(item => item.id), ['uno','tres']);
+});
+
+test('los colores de marca usan texto legible sobre fondos claros y oscuros', async () => {
+  const { brandStyle, contrast } = await import('../src/brand.js');
+  for (const color of ['#E3B54A', '#161A2D', '#F2EAFA', '#777777', '#FF0000', '#00AA82', '#BF8A5B']) {
+    const vars = brandStyle(color) as Record<string, string>;
+    assert.ok(contrast(color, vars['--brand-on']!) >= 4.5);
+    assert.ok(contrast('#F0F0EB', vars['--brand-light-ink']!) >= 4.5);
+    assert.ok(contrast('#24273A', vars['--brand-dark-ink']!) >= 4.5);
+  }
 });

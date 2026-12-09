@@ -6,6 +6,6 @@ export async function restoreSession(storage: Pick<Storage, 'getItem' | 'removeI
   const response = await request('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } });
   if (response.status === 401) { storage.removeItem(sessionKey); return null; }
   if (!response.ok) throw new Error('No se pudo recuperar la sesión.');
-  const data = await response.json() as { user: { display_name: string; role: string } };
-  return { token, name: data.user.display_name, role: data.user.role };
+  const data = await response.json() as { user: { id?: string; display_name: string; role: string } };
+  return { token, name: data.user.display_name, role: data.user.role, ...(data.user.id ? { userId: data.user.id } : {}) };
 }
