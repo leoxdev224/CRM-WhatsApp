@@ -554,3 +554,34 @@ button:is(.platform-action,.channel-secondary,.channel-danger,.chat-back,.chat-d
 .diffusion-status-value { color: var(--brand-ink); font-weight: 750; }
 .diffusion-status button + p { margin-top: 12px; }
 @media (max-width: 940px) { .diffusion-layout { grid-template-columns: minmax(0, 1fr); } }
+
+.diffusion-config { display: grid; gap: 16px; }
+.diffusion-bank { grid-column: 1 / -1; }
+.diffusion-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.diffusion-lines legend small, .diffusion-hours small, .diffusion-editor-footer, .diffusion-bank-heading span { color: var(--muted); }
+.diffusion-info { margin: 2px 0; padding: 9px 12px; border-radius: var(--radius-control); background: var(--panel-2); color: var(--text); font-size: .85rem; }
+.diffusion-choice, .diffusion-hours, .diffusion-days { min-width: 0; padding: 0; margin: 0; border: 0; }
+.diffusion-choice legend, .diffusion-hours legend, .diffusion-days legend { margin-bottom: 7px; font-weight: 750; }
+.diffusion-choice label { display: inline-flex; align-items: center; gap: 5px; margin-inline-end: 12px; }
+.diffusion-choice input[type='radio'] { accent-color: var(--brand); width: 16px; min-height: 20px; }
+.diffusion-track { position: relative; height: 7px; border-radius: 8px; margin: 12px 8px 15px; }
+.diffusion-track input[type='range'] { position: absolute; inset: 50% auto auto -8px; width: calc(100% + 16px); height: 24px; min-height: auto; margin: 0; padding: 0; transform: translateY(-50%); border: 0; background: transparent; appearance: none; pointer-events: none; }
+.diffusion-track input::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; border: 2px solid var(--brand-ink); border-radius: 50%; background: var(--panel); cursor: ew-resize; pointer-events: auto; }
+.diffusion-track input::-moz-range-thumb { width: 15px; height: 15px; border: 2px solid var(--brand-ink); border-radius: 50%; background: var(--panel); cursor: ew-resize; pointer-events: auto; }
+.diffusion-days button, .diffusion-tabs button { border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); color: var(--text); min-height: 36px; padding: 4px 8px; }
+.diffusion-days button { min-width: 36px; margin: 0 5px 5px 0; }
+.diffusion-days button[aria-pressed='true'], .diffusion-tabs button[aria-pressed='true'] { background: var(--brand); border-color: var(--brand); color: var(--brand-on); font-weight: 750; }
+.diffusion-bank-heading, .diffusion-editor-footer, .diffusion-variables { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.diffusion-bank-heading { justify-content: space-between; }
+.diffusion-bank-heading h2 { margin-bottom: 0; }
+.diffusion-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.diffusion-tabs button { flex: 1 0 auto; }
+.diffusion-tabs small { margin-inline-start: 4px; opacity: .82; }
+.diffusion-editor-footer small:nth-child(2) { margin-inline-start: auto; }
+.diffusion-preview { padding: 13px; border-radius: var(--radius-card); border: 1px solid var(--border); background: var(--panel-2); }
+.diffusion-preview strong { display: block; margin-bottom: 8px; }
+.diffusion-preview :is(img,video,audio) { display: block; max-width: 100%; max-height: 210px; }
+.diffusion-bank-list { list-style-position: inside; max-height: 340px; overflow: auto; margin: 0; padding: 0; }
+.diffusion-bank-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
+.diffusion-bank-list li :is(p,strong) { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 420px) { .diffusion-pair { grid-template-columns: 1fr; } }

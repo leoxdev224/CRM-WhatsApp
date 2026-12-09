@@ -13,6 +13,7 @@ test('difusión aísla empresas, respeta el intervalo y solo usa las cuentas vin
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000, options: '-c search_path=' + schema + ',public' });
   await pool.query('CREATE SCHEMA ' + schema);
   await pool.query(await readFile(new URL('../db/migrations/025_channel_diffusions.sql', import.meta.url), 'utf8'));
+  await pool.query(await readFile(new URL('../db/migrations/026_diffusion_settings_and_bank.sql', import.meta.url), 'utf8'));
   const app = Fastify();
   registerAuth(app, pool, {} as WhatsAppManager);
   const org = randomUUID(), otherOrg = randomUUID();
@@ -22,11 +23,11 @@ test('difusión aísla empresas, respeta el intervalo y solo usa las cuentas vin
   const jids = ['5491100066101@s.whatsapp.net', '5491100066102@s.whatsapp.net', '5491100066103@s.whatsapp.net'];
   const own = [org, otherOrg];
   const connected = new Set<string>(ids);
-  const sent: { sender: string; recipient: string; jid: string; text: string }[] = [];
+  const sent: { sender: string; recipient: string; jid: string; text: string; media?: string }[] = [];
   const errors: string[] = [];
   const worker = new ChannelDiffusions(pool, {
     get: id => ({ state: connected.has(id) ? 'connected' : 'disconnected', qr: null, exitIp: null, countryCode: undefined, reconnects: 0, lastError: null, nextRetryAt: null }),
-    sendBetweenLines: async (sender, _senderJid, recipient, jid, text) => { sent.push({ sender, recipient, jid, text }); },
+    sendBetweenLines: async (sender, _senderJid, recipient, jid, text, _providerId, media) => { sent.push({ sender, recipient, jid, text, ...(media ? { media: media.kind } : {}) }); },
   }, code => errors.push(code));
 
   t.after(async () => {
@@ -41,7 +42,8 @@ test('difusión aísla empresas, respeta el intervalo y solo usa las cuentas vin
     await pool.query('DELETE FROM security_audit WHERE organization_id=ANY($1::uuid[])', [own]);
     await pool.query('DELETE FROM users WHERE organization_id=ANY($1::uuid[])', [own]);
     await pool.query('DELETE FROM organizations WHERE id=ANY($1::uuid[])', [own]);
-    await pool.query('DROP TABLE ' + schema + '.channel_diffusion_lines, ' + schema + '.channel_diffusions');
+    await pool.query('DROP TABLE ' + schema + '.channel_diffusion_messages, ' + schema + '.channel_diffusion_lines, ' + schema + '.channel_diffusions');
+    await pool.query('DROP FUNCTION ' + schema + '.next_channel_diffusion_slot(timestamptz,integer,integer,smallint[])');
     await pool.query('DROP SCHEMA ' + schema);
     await pool.end();
   });
@@ -61,11 +63,19 @@ test('difusión aísla empresas, respeta el intervalo y solo usa las cuentas vin
 
   const headers = { authorization: 'Bearer ' + tokens[0] };
   const path = '/api/diffusion';
-  const send = (channelIds: string[]) => app.inject({ method: 'PUT', url: path, headers,
-    payload: { channelIds, message: 'Mensaje interno', intervalMinutes: 10 } });
-  assert.equal((await send([ids[0]!, ids[2]!])).statusCode, 422);
-  assert.equal((await send(ids.slice(0, 2))).statusCode, 204);
-  assert.equal((await app.inject({ method: 'GET', url: path, headers: { authorization: 'Bearer ' + tokens[1] } })).json().diffusion, null);
+  const save = (channelIds: string[], options = {}) => app.inject({ method: 'PUT', url: path, headers,
+    payload: { channelIds, name: 'Difusion interna', minSeconds: 600, maxSeconds: 600, startMinute: 0,
+      endMinute: 1440, activeDays: [1,2,3,4,5,6,7], rotation: 'sequential', ...options } });
+  const add = (payload: object) => app.inject({ method: 'POST', url: path + '/messages', headers, payload });
+  assert.equal((await save([ids[0]!, ids[2]!])).statusCode, 422);
+  assert.equal((await save(ids.slice(0, 2), { minSeconds: 600, maxSeconds: 30 })).statusCode, 400);
+  assert.equal((await save(ids.slice(0, 2))).statusCode, 204);
+  const foreign = { authorization: 'Bearer ' + tokens[1] };
+  assert.deepEqual((await app.inject({ method: 'GET', url: path, headers: foreign })).json(), { diffusion: null, bank: [] });
+  assert.equal((await app.inject({ method: 'POST', url: path + '/start', headers })).statusCode, 409);
+  const textItem = await add({ kind: 'text', content: 'Mensaje interno' });
+  assert.equal(textItem.statusCode, 201);
+  assert.equal((await app.inject({ method: 'DELETE', url: path + '/messages/' + textItem.json().id, headers: foreign })).statusCode, 404);
   assert.equal((await app.inject({ method: 'POST', url: path + '/start', headers })).statusCode, 204);
 
   const due = () => pool.query(`WITH fixture AS (
@@ -103,11 +113,32 @@ test('difusión aísla empresas, respeta el intervalo y solo usa las cuentas vin
   assert.equal(sent.length, 2);
   assert.equal((await app.inject({ method: 'GET', url: path, headers })).json().diffusion.last_result, 'waiting');
 
-  assert.equal((await send([ids[0]!])).statusCode, 204);
+  assert.equal((await save([ids[0]!])).statusCode, 204);
   assert.equal((await app.inject({ method: 'POST', url: path + '/start', headers })).statusCode, 204);
   await due();
   await worker.tick();
   assert.deepEqual(sent[2], { sender: ids[0], recipient: ids[0], jid: jids[0], text: 'Mensaje interno' });
+
+  const image = await add({ kind: 'image', content: 'Hola {destinatario}', fileName: 'foto.png', mimeType: 'image/png', fileBase64: 'iVBORw0KGgo=' });
+  assert.equal(image.statusCode, 201);
+  assert.equal((await add({ kind: 'audio', content: '', fileName: 'mal.exe', mimeType: 'application/x-msdownload', fileBase64: 'aGVsbG8=' })).statusCode, 400);
+  await pool.query('UPDATE channel_diffusions SET message_cursor=1 WHERE organization_id=$1', [org]);
+  await due();
+  await worker.tick();
+  assert.deepEqual(sent[3], { sender: ids[0], recipient: ids[0], jid: jids[0], text: 'Hola Línea de prueba', media: 'image' });
+  assert.equal((await pool.query("SELECT 1 FROM messages WHERE organization_id=$1 AND message_type='image'", [org])).rowCount, 1);
+
+  const next = await pool.query(`
+    SELECT next_channel_diffusion_slot('2026-12-12 13:00:00+00',480,1320,ARRAY[1,2,3,4,5]::smallint[]) AS opening
+  `);
+  assert.equal(next.rows[0].opening.toISOString(), '2026-12-14T11:00:00.000Z');
+  await pool.query(`UPDATE channel_diffusions
+    SET active_days=ARRAY[(extract(isodow FROM (now() AT TIME ZONE 'America/Argentina/Buenos_Aires'))::int % 7 + 1)::smallint]
+    WHERE organization_id=$1`, [org]);
+  await due();
+  await worker.tick();
+  assert.equal(sent.length,4);
+  assert.equal((await pool.query('SELECT 1 FROM channel_diffusions WHERE organization_id=$1 AND next_send_at>now()', [org])).rowCount,1);
 
   assert.equal((await app.inject({ method: 'POST', url: path + '/pause', headers })).statusCode, 204);
   assert.equal((await app.inject({ method: 'GET', url: path, headers })).json().diffusion.next_send_at, null);
