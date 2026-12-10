@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { Icon } from './Icon.js';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { contactTitle, initials } from './chat-display.js';
+import { avatarTone, contactTitle, initials } from './chat-display.js';
 
 type Conversation = { status: string; assigned_user_id: string | null; contact_name: string; contact_phone: string | null; external_id: string; kind: string; channel_name: string; channel_phone: string | null };
 type Note = { id: string; body: string; author: string; created_at: string };
@@ -57,7 +57,7 @@ export function ConversationDetails({ token, id, conversation, refresh, toolbar 
         onClick={() => void update({ status: 'resolved' })}><Icon name="check" />{conversation.status === 'resolved' ? 'Resuelto' : 'Marcar resuelto'}</button>
     </>, toolbar)}
     <h3 id="chat-details-title">Detalles</h3>
-    <div className="details-contact"><span className="conversation-avatar chat-avatar" aria-hidden="true">{initials(title)}</span><div><strong>{title}</strong>{conversation.contact_phone && conversation.contact_phone !== title && <small>{conversation.contact_phone}</small>}</div></div>
+    <div className="details-contact"><span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span><div><strong>{title}</strong>{conversation.contact_phone && conversation.contact_phone !== title && <small>{conversation.contact_phone}</small>}</div></div>
     <div className="details-controls">
       <div className="details-line"><span>Línea</span><span><strong>{conversation.channel_name}</strong>{conversation.channel_phone && <small>{conversation.channel_phone}</small>}</span></div>
       <label>Estado<select className="conversation-status" data-status={conversation.status} value={conversation.status} disabled={busy} onChange={(event) => void update({ status: event.target.value })}>{conversation.status === 'spam' && <option value="spam">Spam</option>}<option value="open">Abierta</option><option value="pending">En espera</option><option value="resolved">Resuelta</option></select></label>
