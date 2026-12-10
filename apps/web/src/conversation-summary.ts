@@ -1,4 +1,4 @@
-type SummaryChat = { assigned_user_id: string | null; channel_account_id: string; last_message_at: string | null };
+type SummaryChat = { assigned_user_id: string | null; channel_account_id: string; status: string; last_message_at: string | null };
 
 export async function summarizeConversations(token: string, filters: URLSearchParams, signal: AbortSignal,
   add: (conversation: SummaryChat) => boolean) {

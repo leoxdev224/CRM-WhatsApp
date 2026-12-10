@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 export type Brand = { slug: string; name: string; displayName: string | null; color: string | null; logo: string | null };
 export const defaultBrand: Brand = { slug: '', name: 'CityWin', displayName: null, color: null, logo: null };
-export const defaultColor = '#E3B54A';
+export const defaultColor = '#F2C14E';
 
 function rgb(hex: string) { return [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16)); }
 function luminance(hex: string) {

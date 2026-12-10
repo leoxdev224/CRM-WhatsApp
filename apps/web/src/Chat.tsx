@@ -3,7 +3,7 @@ import { ConversationDetails } from './ConversationDetails.js';
 import { useChatQuickReplies } from './ChatQuickReplies.js';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { contactTitle, initials, messageDay, messageTime } from './chat-display.js';
+import { avatarTone, contactTitle, initials, messageDay, messageTime } from './chat-display.js';
 
 type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null };
 type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; external_id: string; status: string; assigned_user_id: string | null; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
@@ -104,7 +104,7 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
       <header className="chat-header">
         <button type="button" className="chat-back" aria-label="Volver a la bandeja" onClick={onBack}><Icon name="back" /></button>
         {conversation && <>
-          <span className="conversation-avatar chat-avatar" aria-hidden="true">{initials(title)}</span>
+          <span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span>
           <div className="chat-heading"><h2>{title}</h2><p>{conversation.contact_phone && <>•••• {conversation.contact_phone.slice(-4)} <span aria-hidden="true">·</span> </>}vía <strong>{conversation.channel_name}</strong></p></div>
           <div ref={setToolbar} className="chat-toolbar" />
           <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls="chat-details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>

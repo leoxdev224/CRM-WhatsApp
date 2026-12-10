@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon.js';
 import { summarizeConversations } from './conversation-summary.js';
 import { Chat } from './Chat.js';
-import { contactTitle, inboxTime, initials } from './chat-display.js';
+import { avatarTone, contactTitle, inboxDayKey, inboxTime, initials } from './chat-display.js';
 
 type Conversation = {
   id: string; kind: string; contact_name: string; contact_phone: string | null;
@@ -22,11 +22,11 @@ export function ConversationList({ conversations, onSelect, selected }: { conver
     return <li key={item.id}>
       <button type="button" className="conversation-row" aria-pressed={item.id === selected} onClick={() => onSelect?.(item.id)}
         aria-label={`Abrir conversación con ${title}`} title={[item.contact_phone, item.channel_name, item.channel_phone, item.operator_name ?? 'Sin asignar', state].filter(Boolean).join(' · ')}>
-        <span className="conversation-avatar" aria-hidden="true">{item.kind === 'group' ? <svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" strokeWidth="1.7"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M16 5.5a3 3 0 0 1 0 5.8M16.5 13a5 5 0 0 1 4 5v1" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg> : initials(title)}</span>
+        <span className="conversation-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{item.kind === 'group' ? <svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" strokeWidth="1.7"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M16 5.5a3 3 0 0 1 0 5.8M16.5 13a5 5 0 0 1 4 5v1" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg> : initials(title)}</span>
         <span className="conversation-content">
           <span className="conversation-primary"><strong>{title}</strong>{item.last_message_at && <time className="conversation-time" dateTime={item.last_message_at}>{inboxTime(item.last_message_at)}</time>}</span>
           <span className="conversation-preview">{item.last_message_direction === 'outgoing' ? 'Vos: ' : ''}{item.last_message || (item.last_message_type ? messageTypes[item.last_message_type] ?? 'Mensaje' : 'Sin mensajes')}</span>
-          <span className="conversation-meta"><span className="line-chip">{item.channel_name}</span>
+          <span className="conversation-meta"><span className="conversation-line">{item.channel_name}</span>
             {(item.assigned_user_id === null || (!item.assigned_user_id && !item.operator_name)) && <span className="unassigned-chip">Sin asignar</span>}
             <span className="conversation-status" data-status={item.status}>{state}</span></span>
         </span>
@@ -49,16 +49,40 @@ export function Inbox({ token, userId }: { token: string; userId?: string }) {
   const [optionsError, setOptionsError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const [operatorFilterOpen, setOperatorFilterOpen] = useState(false);
-  const [counts, setCounts] = useState<{ all: number; unassigned: number; mine: number }>();
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterControl = useRef<HTMLDivElement>(null);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const [counts, setCounts] = useState<{ all: number; unassigned: number; mine: number; todayOpen: number; todayUnassigned: number }>();
+  useEffect(() => {
+    if (!filtersOpen) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !filterControl.current?.contains(event.target)) setFiltersOpen(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      setFiltersOpen(false);
+      filterButton.current?.focus();
+    }
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [filtersOpen]);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function count() {
-      const totals = { all: 0, unassigned: 0, mine: 0 };
+      const totals = { all: 0, unassigned: 0, mine: 0, todayOpen: 0, todayUnassigned: 0 };
+      const today = inboxDayKey(new Date());
       try {
         await summarizeConversations(token, new URLSearchParams({ search: debounced, channel, status }), controller.signal, item => {
           totals.all++;
+          if (item.last_message_at && inboxDayKey(item.last_message_at) === today) {
+            if (item.status === 'open') totals.todayOpen++;
+            if (!item.assigned_user_id) totals.todayUnassigned++;
+          }
           if (!item.assigned_user_id) totals.unassigned++;
           else if (item.assigned_user_id === userId) totals.mine++;
           return true;
@@ -113,10 +137,19 @@ export function Inbox({ token, userId }: { token: string; userId?: string }) {
               {chip.label}{chip.count !== undefined && <small>{chip.count}</small>}
             </button>)}
         </div>
-        <label><span className="sr-only">Línea</span><select value={channel} onChange={(event) => { setChannel(event.target.value); setPage(0); }}><option value="">Todas las líneas</option>{options?.channels.map((item) => <option key={item.id} value={item.id}>{item.display_name}{item.phone_number ? ` · ${item.phone_number}` : ''}</option>)}</select></label>
-        <label><span className="sr-only">Estado</span><select value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}><option value="">Estado</option>{Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
-        <button type="button" className="filter-toggle" aria-label="Filtro de responsable" aria-controls="operator-filter" aria-expanded={operatorFilterOpen} data-active={Boolean(operator)} title="Filtro de responsable" onClick={() => setOperatorFilterOpen((open) => !open)}><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h8m4 0h6M3 17h4m4 0h10"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
-        <label id="operator-filter" className="inbox-operator" hidden={!operatorFilterOpen}>Responsable<select value={operator} onChange={(event) => { setOperator(event.target.value); setPage(0); }}><option value="">Todos</option><option value="unassigned">Sin asignar</option>{options?.operators.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
+        <div className="inbox-filter-control" ref={filterControl}>
+          <button type="button" className="filter-toggle platform-action" aria-controls="inbox-filter-popover" aria-expanded={filtersOpen}
+            data-active={Boolean(channel || status || (operator && operator !== 'unassigned' && operator !== userId))}
+            ref={filterButton} onClick={() => setFiltersOpen(open => !open)}>
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7h8m4 0h6M3 17h4m4 0h10"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+            Filtros
+          </button>
+          <div id="inbox-filter-popover" className="inbox-filter-popover" hidden={!filtersOpen}>
+            <label>Línea<select aria-label="Línea" value={channel} onChange={event => { setChannel(event.target.value); setPage(0); }}><option value="">Todas las líneas</option>{options?.channels.map(item => <option key={item.id} value={item.id}>{item.display_name}{item.phone_number ? ` · ${item.phone_number}` : ''}</option>)}</select></label>
+            <label>Estado<select aria-label="Estado" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}><option value="">Todos los estados</option>{Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+            <label>Responsable<select aria-label="Responsable" value={operator} onChange={event => { setOperator(event.target.value); setPage(0); }}><option value="">Todos</option><option value="unassigned">Sin asignar</option>{options?.operators.map(item => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select></label>
+          </div>
+        </div>
       </div>
       <div className="inbox-results">
         {optionsError && <p role="alert" className="inbox-error">No se pudieron cargar los filtros. <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
@@ -125,6 +158,16 @@ export function Inbox({ token, userId }: { token: string; userId?: string }) {
       </div>
       {(page > 0 || hasMore) && <nav className="inbox-pagination" aria-label="Páginas de conversaciones"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page + 1}</span><button type="button" disabled={!items || !hasMore} onClick={() => setPage((value) => value + 1)}>Siguiente</button></nav>}
     </section>
-    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)} /> : <div className="inbox-placeholder"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 5h16v11H9l-5 3V5Z"/><path d="M8 9h8m-8 3h5"/></svg></span><h2>Elegí una conversación</h2><p>Abrí un chat de la bandeja para leer y responder.</p></div>}
+    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)} /> : <div className="inbox-placeholder">
+      <div className="inbox-placeholder-content">
+        <span className="inbox-placeholder-icon"><Icon name="inbox" /></span>
+        <h2>Elegí una conversación</h2><p>Abrí un chat de la bandeja para leer y responder.</p>
+        {counts && <div className="inbox-today">
+          <h3>Actividad de hoy</h3>
+          <dl><div><dt>Chats abiertos</dt><dd>{counts.todayOpen}</dd></div>
+            <div><dt>Sin asignar</dt><dd>{counts.todayUnassigned}</dd></div></dl>
+        </div>}
+      </div>
+    </div>}
   </section>;
 }
