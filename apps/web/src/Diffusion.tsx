@@ -29,19 +29,13 @@ const date = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeStyle: '
 function clock(minute: number) {
   return Math.floor(minute / 60).toString().padStart(2, '0') + ':' + (minute % 60).toString().padStart(2, '0');
 }
-const minuteFormat = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 4, useGrouping: false });
 const argentinaClock = new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-function MinuteField({ label, seconds, onChange }: { label: string; seconds: number; onChange: (seconds: number) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return <label>{label}<span className="diffusion-minute-field">
-    <input inputMode="decimal" required value={draft ?? (seconds ? minuteFormat.format(seconds / 60) : '')}
-      onBlur={() => setDraft(null)} onChange={event => {
-        const value = event.target.value;
-        setDraft(value);
-        onChange(/^\d+(?:[.,]\d*)?$/.test(value) ? Math.round(Number(value.replace(',', '.')) * 60) : 0);
-      }} />
-    <span aria-hidden="true">min</span>
+function SecondsField({ label, seconds, onChange }: { label: string; seconds: number; onChange: (seconds: number) => void }) {
+  return <label>{label}<span className="diffusion-seconds-field">
+    <input type="number" min={10} max={86400} step={1} required value={seconds || ''}
+      onChange={event => onChange(event.target.valueAsNumber || 0)} />
+    <span aria-hidden="true">s</span>
   </span></label>;
 }
 
@@ -135,16 +129,17 @@ export function Diffusion({ token }: { token: string }) {
   const canAdd = (kind === 'text' ? !!content.trim() : !!file) && !busy;
   const selectedLines = channelIds.flatMap(id => lines?.find(line => line.id === id) ?? []);
   const connectedCount = selectedLines.filter(line => line.connection_status === 'connected').length;
-  const validInterval = form.minSeconds >= 10 && form.maxSeconds <= 86400 && form.minSeconds <= form.maxSeconds;
+  const validInterval = Number.isInteger(form.minSeconds) && Number.isInteger(form.maxSeconds) &&
+    form.minSeconds >= 10 && form.maxSeconds <= 86400 && form.minSeconds <= form.maxSeconds;
   const saveReason = !dirty ? 'La programación ya está guardada.' :
     !form.name.trim() ? 'Ingresá un nombre para la difusión.' :
     !connectedCount ? 'Seleccioná al menos una línea conectada.' :
     !bank.length ? 'Agregá al menos un mensaje al banco.' :
-    !validInterval ? 'Revisá los intervalos. El rango permitido va de 10 segundos a 24 horas.' :
+    !validInterval ? 'Revisá los intervalos. El rango permitido va de 10 a 86.400 segundos.' :
     !form.activeDays.length ? 'Elegí al menos un día activo.' : '';
   const validSchedule = !saveReason;
-  const intervalLabel = (form.minSeconds === form.maxSeconds ? minuteFormat.format(form.minSeconds / 60)
-    : minuteFormat.format(form.minSeconds / 60) + '–' + minuteFormat.format(form.maxSeconds / 60)) + ' min';
+  const intervalLabel = (form.minSeconds === form.maxSeconds ? String(form.minSeconds)
+    : form.minSeconds + '–' + form.maxSeconds) + ' s';
   const estimatedTime = active && !dirty && saved?.next_send_at ? argentinaClock.format(new Date(saved.next_send_at))
     : validInterval && form.activeDays.length && connectedCount && bank.length ? estimate(form) : null;
 
@@ -242,13 +237,13 @@ export function Diffusion({ token }: { token: string }) {
           <section className="platform-section quick-form">
             <h2>Programación</h2>
             <div className="diffusion-pair">
-              <MinuteField label="Intervalo mínimo" seconds={form.minSeconds} onChange={seconds => set('minSeconds', seconds)} />
-              <MinuteField label="Intervalo máximo" seconds={form.maxSeconds} onChange={seconds => set('maxSeconds', seconds)} />
+              <SecondsField label="Intervalo mínimo (segundos)" seconds={form.minSeconds} onChange={seconds => set('minSeconds', seconds)} />
+              <SecondsField label="Intervalo máximo (segundos)" seconds={form.maxSeconds} onChange={seconds => set('maxSeconds', seconds)} />
             </div>
             <div className="diffusion-presets" aria-label="Atajos de intervalo">
-              {[15, 30, 60, 120].map(minutes => <button type="button" className="platform-action" key={minutes}
-                aria-pressed={form.minSeconds === minutes * 60 && form.maxSeconds === minutes * 60}
-                onClick={() => setForm(current => ({ ...current, minSeconds: minutes * 60, maxSeconds: minutes * 60 }))}>{minutes} min</button>)}
+              {[60, 180, 320].map(seconds => <button type="button" className="platform-action" key={seconds}
+                aria-pressed={form.minSeconds === seconds && form.maxSeconds === seconds}
+                onClick={() => setForm(current => ({ ...current, minSeconds: seconds, maxSeconds: seconds }))}>{seconds} s</button>)}
             </div>
             <fieldset className="diffusion-hours">
               <legend>Horario activo <strong>{clock(form.startMinute)} – {clock(form.endMinute)}</strong> <small>Argentina</small></legend>

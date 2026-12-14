@@ -660,9 +660,9 @@ h1, h2, h3 { font-family: inherit; }
 .diffusion-lines label[data-offline='true'] { color: var(--muted); background: var(--panel-2); cursor: default; box-shadow: none; }
 .diffusion-line-state { display: inline-flex; gap: 4px; align-items: center; }
 .diffusion-line-state[data-online='true'] { color: var(--ok); --status-color: var(--ok); }
-.diffusion-minute-field { position: relative; }
-.diffusion-minute-field input { width: 100%; padding-inline-end: 44px; }
-.diffusion-minute-field > span { position: absolute; top: 50%; inset-inline-end: 12px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.diffusion-seconds-field { position: relative; }
+.diffusion-seconds-field input { width: 100%; padding-inline-end: 44px; }
+.diffusion-seconds-field > span { position: absolute; top: 50%; inset-inline-end: 12px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .diffusion-presets { display: flex; gap: 8px; flex-wrap: wrap; }
 .diffusion-presets .platform-action { min-height: 36px; }
 .diffusion-presets [aria-pressed='true'] { color: var(--brand-ink); background: var(--selection); }
