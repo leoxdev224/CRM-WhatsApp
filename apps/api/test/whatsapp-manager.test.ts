@@ -112,7 +112,7 @@ test('un proxy ausente o nunca probado no puede armar el socket ni generar QR', 
   for (const options of [{ proxy: false }, { tested: false }]) {
     await t.test(options.proxy === false ? 'sin proxy' : 'proxy sin prueba', async (subtest) => {
       const { manager, events, checks } = setup(subtest, options);
-      await assert.rejects(manager.start(channel), /proxy sticky probado/);
+      await assert.rejects(manager.start(channel), /proxy SOCKS5 probado/);
       assert.equal(events.length, 0);
       assert.equal(checks.length, 0);
       assert.equal(manager.get(channel).qr, null);

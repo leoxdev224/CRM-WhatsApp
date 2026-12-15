@@ -7,7 +7,7 @@ import { createAuthStore } from './store.js';
 import { claimAccount } from './claim.js';
 import type { WhatsAppIngestion } from './ingestion.js';
 import type { AnyMessageContent, WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
-import { checkProxyLocation, closeProxyAgents, createProxyAgents, decryptProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from './proxy.js';
+import { checkProxyLocation, closeProxyAgents, createProxyAgents, decryptProxy, proxyIpChangeAssignments, verifiedSocks5Proxy } from './proxy.js';
 import type { ProxyAgents } from './proxy.js';
 import { resolveWhatsAppWebVersion } from './version.js';
 
@@ -195,13 +195,13 @@ export class WhatsAppManager {
     const encrypted = verified?.proxy_encrypted;
     if (!encrypted || !verified.proxy_exit_ip || !verified.proxy_checked_at) {
       health.lastError = 'proxy_required';
-      throw new Error('La línea requiere un proxy sticky probado.');
+      throw new Error('La línea requiere un proxy SOCKS5 probado.');
     }
     const previousIp = verified.proxy_exit_ip;
     let agents: ProxyAgents | undefined;
     try {
-      const config = dataImpulseStickyProxy(decryptProxy(encrypted, id));
-      if (!config) throw new Error('La línea requiere un proxy SOCKS5 sticky.');
+      const config = verifiedSocks5Proxy(decryptProxy(encrypted, id));
+      if (!config) throw new Error('La línea requiere un proxy SOCKS5 válido.');
       const assigned = createProxyAgents(config);
       agents = assigned;
       const check = async () => {

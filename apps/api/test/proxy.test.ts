@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import type pg from 'pg';
 import { registerAuth } from '../src/auth/routes.js';
 import type { WhatsAppManager } from '../src/whatsapp/manager.js';
-import { checkProxyLocation, closeProxyAgents, createProxyAgents, dataImpulseStickyProxy, decryptProxy, encryptProxy, maskProxy, parseProxyUrl } from '../src/whatsapp/proxy.js';
+import { checkProxyLocation, closeProxyAgents, createProxyAgents, dataImpulseStickyProxy, decryptProxy, encryptProxy, maskProxy, parseCustomSocks5Proxy, parseProxyUrl, verifiedSocks5Proxy } from '../src/whatsapp/proxy.js';
 
 process.env.WHATSAPP_SESSION_KEY ??= 'ab'.repeat(32);
 const channel = '33333333-3333-4333-8333-333333333333';
@@ -34,9 +34,20 @@ test('el proxy cifrado solo se descifra para el mismo canal', () => {
 });
 
 const sticky = { proxyUrl: 'socks5://usuario:clave@gw.dataimpulse.com:824', stickyPort: 10_003 };
+const custom = { proxyUrl: '155.246.244.75:5542:usuario:cl@ve:con:separadores' };
+
+test('el proxy personalizado admite IP pública, conserva la clave y rechaza destinos internos', () => {
+  const config = { protocol: 'socks5', host: '155.246.244.75', port: 5542, username: 'usuario', password: 'cl@ve:con:separadores' };
+  assert.deepEqual(parseCustomSocks5Proxy(custom.proxyUrl), config);
+  assert.deepEqual(parseCustomSocks5Proxy('socks5://usuario:cl%40ve%3Acon%3Aseparadores@155.246.244.75:5542'), config);
+  assert.deepEqual(verifiedSocks5Proxy(parseCustomSocks5Proxy(custom.proxyUrl)!), config);
+  for (const host of ['localhost', '127.0.0.1', '10.0.0.1', '169.254.169.254', '100.100.100.200', '155.246.244.751']) {
+    assert.equal(parseCustomSocks5Proxy(host + ':5542:usuario:clave'), null, host);
+  }
+});
 
 function adminApp(t: { after: (fn: () => unknown) => void }, { active = false, linked = false, portInUse = false,
-  race = false, unreachable = false, tested = false, sharedIp = false } = {}) {
+  race = false, unreachable = false, tested = false, sharedIp = false, customProxy = false } = {}) {
   const writes: unknown[][] = [];
   const principal = { id: '11111111-1111-4111-8111-111111111111', organization_id: '22222222-2222-4222-8222-222222222222', role: 'operator', display_name: 'Operador' };
   let attempts = 0;
@@ -59,8 +70,9 @@ function adminApp(t: { after: (fn: () => unknown) => void }, { active = false, l
   registerAuth(app, pool, { isActive: () => active, start: async () => { attempts++; } } as unknown as WhatsAppManager, async config => {
     probes++;
     assert.equal(config.protocol, 'socks5');
-    assert.equal(config.port, sticky.stickyPort);
-    assert.match(config.username, /sessttl[.]120/);
+    assert.equal(config.port, customProxy ? 5542 : sticky.stickyPort);
+    if (customProxy) assert.equal(config.username, 'usuario');
+    else assert.match(config.username, /sessttl[.]120/);
     if (unreachable) throw new Error('Proxy caído');
     return { exitIp: '203.0.113.7', countryCode: 'AR' };
   });
@@ -119,6 +131,19 @@ test('un proxy que no responde no crea ni habilita una línea', async (t) => {
   assert.equal(line.writes.length, 0);
   assert.equal((await line.connect()).statusCode, 409);
   assert.equal(line.attempts(), 0);
+});
+
+test('el alta personalizada prueba antes de guardar y no usa el puerto sticky', async (t) => {
+  const line = adminApp(t, { customProxy: true, portInUse: true });
+  const created = await line.create(custom);
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.json().proxy.label, 'socks5://155.246.244.75:5542');
+  const [id, encrypted] = line.writes[0]!.slice(3, 5) as [string, string];
+  assert.deepEqual(decryptProxy(encrypted, id), parseCustomSocks5Proxy(custom.proxyUrl));
+  const unreachable = adminApp(t, { customProxy: true, unreachable: true });
+  assert.equal((await unreachable.create(custom)).statusCode, 422);
+  assert.equal((await unreachable.connect()).statusCode, 409);
+  assert.equal(unreachable.writes.length, 0);
 });
 
 test('la IP y el país se identifican a través del dispatcher del proxy', async (t) => {

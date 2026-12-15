@@ -9,7 +9,7 @@ import { registerDiffusion } from './diffusions.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
-import { encryptProxy, maskProxy, parseProxyUrl, probeChannelProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from '../whatsapp/proxy.js';
+import { encryptProxy, maskProxy, parseCustomSocks5Proxy, parseProxyUrl, probeChannelProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from '../whatsapp/proxy.js';
 import type { ProxyLocation } from '../whatsapp/proxy.js';
 
 type Principal = { id: string; display_name: string } & (
@@ -26,8 +26,9 @@ const sessionToken = (request: FastifyRequest) => {
 type ChannelProxyInput = { proxyUrl?: unknown; stickyPort?: unknown };
 type ProxyProof = ProxyLocation & { label: string; sharedIp: boolean };
 const duplicateStickyPort = 'El puerto sticky ya está en uso. Elegí otro puerto.';
-const verifiedProxy = `a.proxy_sticky_port IS NOT NULL AND a.proxy_encrypted IS NOT NULL AND a.proxy_exit_ip IS NOT NULL
-  AND a.proxy_checked_at IS NOT NULL AND a.proxy_label ~ '^socks5h?://gw[.]dataimpulse[.]com:'`;
+const verifiedProxy = `a.proxy_encrypted IS NOT NULL AND a.proxy_exit_ip IS NOT NULL AND a.proxy_checked_at IS NOT NULL
+  AND (a.proxy_label ~ '^socks5h?://([0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{1,5}$'
+    OR (a.proxy_sticky_port IS NOT NULL AND a.proxy_label ~ '^socks5h?://gw[.]dataimpulse[.]com:'))`;
 
 function stickyPortConflict(error: unknown) {
   const pgError = error as { code?: string; constraint?: string };
@@ -36,10 +37,17 @@ function stickyPortConflict(error: unknown) {
 
 async function prepareChannelProxy(pool: Pool, id: string, body: ChannelProxyInput | null, probe: typeof probeChannelProxy):
   Promise<{ encrypted: string; proof: ProxyProof } | { code: number; error: string }> {
-  const parsed = typeof body?.proxyUrl === 'string' ? parseProxyUrl(body.proxyUrl) : null;
-  const config = parsed && typeof body?.stickyPort === 'number' ? dataImpulseStickyProxy(parsed, body.stickyPort) : null;
-  if (!config) return { code: 400, error: 'Ingresá un proxy SOCKS5 de DataImpulse con credenciales y un puerto sticky entre 10000 y 20000.' };
-  if ((await pool.query('SELECT 1 FROM channel_accounts WHERE proxy_sticky_port=$1 AND id<>$2', [config.port, id])).rowCount) {
+  const value = typeof body?.proxyUrl === 'string' ? body.proxyUrl : '';
+  const stickyPort = body?.stickyPort;
+  const isSticky = stickyPort !== undefined;
+  const parsed = isSticky ? parseProxyUrl(value) : null;
+  const config = isSticky
+    ? parsed && typeof stickyPort === 'number' && dataImpulseStickyProxy(parsed, stickyPort)
+    : parseCustomSocks5Proxy(value);
+  if (!config) return { code: 400, error: isSticky
+    ? 'Ingresá un proxy SOCKS5 de DataImpulse con credenciales y un puerto sticky entre 10000 y 20000.'
+    : 'Ingresá una IP pública en formato IP:puerto:usuario:contraseña.' };
+  if (isSticky && (await pool.query('SELECT 1 FROM channel_accounts WHERE proxy_sticky_port=$1 AND id<>$2', [config.port, id])).rowCount) {
     return { code: 409, error: duplicateStickyPort };
   }
   let location: ProxyLocation;
@@ -385,7 +393,7 @@ export function registerAuth(
       (SELECT ready FROM target) AS ready, (SELECT previous_status FROM target) AS previous_status,
       EXISTS (SELECT 1 FROM starting) AS changed`, [id, request.principal!.organization_id]);
     if (!state?.available) return reply.code(404).send({ error: 'Empresa no disponible.' });
-    if (!state.ready) return reply.code(409).send({ error: 'Probá y guardá el proxy SOCKS5 sticky antes de generar el QR.' });
+    if (!state.ready) return reply.code(409).send({ error: 'Probá y guardá el proxy SOCKS5 antes de generar el QR.' });
     try { await whatsapp.start(id); return reply.code(202).send({ status: 'starting' }); }
     catch {
       if (state.changed) await pool.query("UPDATE channel_accounts SET connection_status=$2 WHERE id=$1 AND connection_status='awaiting_qr'", [id, state.previous_status]);

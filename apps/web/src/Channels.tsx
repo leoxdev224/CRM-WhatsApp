@@ -26,6 +26,7 @@ type ProxyProof = { exitIp: string; countryCode?: string; sharedIp?: boolean };
 type Line = { id: string; name: string; proxy?: ProxyProof; linked?: boolean; resume?: boolean; port?: number };
 type Connection = { status: string; qr: string | null; exitIp?: string | null; countryCode?: string; nextRetryAt?: number | null; lastError?: string | null };
 const regions = new Intl.DisplayNames(['es-AR'], { type: 'region' });
+const channelProxyPort = (channel: Channel) => channel.proxy_sticky_port ?? channel.proxy_label?.match(/:([0-9]+)$/)?.[1];
 
 const statusLabels: Record<string, string> = {
   connected: 'Conectada', disconnected: 'Desconectado', revoked: 'Desvinculado',
@@ -44,7 +45,7 @@ function AdvancedSettings({ channel }: { channel: Channel }) {
     <div className="channel-advanced-content">
       {channel.proxy_label ? <>
         <p>Proxy: {channel.proxy_label}</p>
-        <p>Puerto sticky: {channel.proxy_sticky_port ?? 'Sin configurar'}</p>
+        <p>{channel.proxy_sticky_port ? 'Puerto sticky' : 'Puerto SOCKS5'}: {channelProxyPort(channel) ?? 'Sin configurar'}</p>
         <p>IP actual: {channel.proxy_exit_ip ?? 'Sin verificar'}{channel.proxy_country_code && <> · {regions.of(channel.proxy_country_code)}</>}</p>
       </> : <p>Sin proxy configurado.</p>}
       {!!channel.reconnects && <p>Reconexiones: {channel.reconnects}</p>}
@@ -120,7 +121,7 @@ export function ChannelList({ channels, onPair, settings, counts }: {
       </div>
       {!isExample && <>
         <dl className="channel-metrics">
-          <div><dt>Puerto</dt><dd>{channel.proxy_sticky_port ?? '—'}</dd></div>
+          <div><dt>Puerto</dt><dd>{channelProxyPort(channel) ?? '—'}</dd></div>
           <div><dt>IP actual</dt><dd>{channel.proxy_exit_ip ?? '—'}</dd></div>
           <div><dt>Chats hoy</dt><dd>{counts?.[channel.id] ?? (counts ? 0 : '—')}</dd></div>
         </dl>
@@ -141,6 +142,7 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
   const [name, setName] = useState(initialLine?.name ?? '');
   const [proxyUrl, setProxyUrl] = useState('');
   const [port, setPort] = useState(initialLine?.port?.toString() ?? '');
+  const [proxyType, setProxyType] = useState('dataimpulse');
   const [proof, setProof] = useState(initialLine?.proxy);
   const [busy, setBusy] = useState(false);
   const [pollId, setPollId] = useState(initialLine?.resume && initialLine.proxy ? initialLine.id : null);
@@ -175,21 +177,24 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
     return () => { controller.abort(); clearTimeout(timer); };
   }, [pollId, refresh, token]);
 
+  const sticky = proxyType === 'dataimpulse';
+  const canTestProxy = !busy && Boolean(proxyUrl.trim()) && (!sticky || Boolean(port));
+
   async function testProxy(event: FormEvent) {
     event.preventDefault();
-    if (busy || !proxyUrl.trim() || !port) return;
+    if (!canTestProxy) return;
     setBusy(true);
     setError('');
     try {
       const response = await fetch(line ? `/api/channels/${line.id}/proxy` : '/api/channels', {
         method: line ? 'PUT' : 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ displayName: name.trim(), proxyUrl: proxyUrl.trim(), stickyPort: Number(port) }),
+        body: JSON.stringify({ displayName: name.trim(), proxyUrl: proxyUrl.trim(), stickyPort: sticky ? Number(port) : undefined }),
       });
       const data = await response.json().catch(() => ({})) as { id?: string; proxy?: ProxyProof; error?: string };
       if (!response.ok || !data.proxy) throw new Error(data.error || 'No se pudo probar el proxy.');
       if (!line && !data.id) throw new Error('No se pudo crear la línea.');
-      setLine({ id: line?.id ?? data.id!, name: name.trim(), port: Number(port), proxy: data.proxy });
+      setLine({ id: line?.id ?? data.id!, name: name.trim(), port: sticky ? Number(port) : undefined, proxy: data.proxy });
       setProof(data.proxy);
       setProxyUrl('');
       setStep(3);
@@ -239,10 +244,18 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
         <button type="submit" className="button-primary" disabled={!name.trim()}>Continuar</button>
       </form>}
       {step === 2 && <form className="channel-pair-form channel-proxy-step" onSubmit={testProxy}>
-        <label>Proxy SOCKS5 de DataImpulse<input type="password" autoComplete="off" required maxLength={500}
-          placeholder="socks5://usuario:clave@gw.dataimpulse.com:824" value={proxyUrl} onChange={event => setProxyUrl(event.target.value)} /></label>
-        <label>Puerto sticky<input type="number" required min={10000} max={20000} step={1}
-          value={port} onChange={event => setPort(event.target.value)} /></label>
+        <label>Tipo de proxy<select value={proxyType} disabled={busy} onChange={event => {
+          setProxyType(event.target.value);
+          setProxyUrl('');
+          setError('');
+        }}>
+          <option value="dataimpulse">DataImpulse sticky</option>
+          <option value="custom">SOCKS5 personalizado</option>
+        </select></label>
+        <label>{sticky ? 'Proxy SOCKS5 de DataImpulse' : 'IP:puerto:usuario:contraseña'}<input type="password" autoComplete="off" required maxLength={500}
+          placeholder={sticky ? 'socks5://usuario:clave@gw.dataimpulse.com:824' : 'IP:5542:usuario:contraseña'} value={proxyUrl} onChange={event => setProxyUrl(event.target.value)} /></label>
+        {sticky && <label>Puerto sticky<input type="number" required min={10000} max={20000} step={1}
+          value={port} onChange={event => setPort(event.target.value)} /></label>}
         <div className="channel-step-actions">
           <button type="button" className="channel-secondary" disabled={busy} onClick={() => {
             setError('');
@@ -250,7 +263,7 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
             else if (line) close();
             else setStep(1);
           }}>Atrás</button>
-          <button type="submit" className="button-primary" disabled={busy || !proxyUrl.trim() || !port}>{busy ? 'Probando…' : 'Probar proxy'}</button>
+          <button type="submit" className="button-primary" disabled={!canTestProxy}>{busy ? 'Probando…' : 'Probar proxy'}</button>
         </div>
       </form>}
       {step === 3 && proof && <>
@@ -258,7 +271,7 @@ function PairingDialog({ initialLine, token, close, refresh }: { initialLine: Li
           {busy || scanning ? 'Conectando por IP ' : 'Proxy funcionando · IP de salida '}<strong>{connection?.exitIp ?? proof.exitIp}</strong>
           {country && <> · {regions.of(country)}</>}{proof.sharedIp === false && <> · No la usa otra línea</>}
         </p>
-        {proof.sharedIp && <p className="channel-ip-alert" role="alert">La IP probada coincide con la de otra línea. Podés probar otro puerto sticky.</p>}
+        {proof.sharedIp && <p className="channel-ip-alert" role="alert">La IP probada coincide con la de otra línea. Podés probar otro proxy.</p>}
         {scanning ? <div className="channel-pair-grid">
           <div><h3>Escaneá el código desde tu teléfono</h3><ol>
             <li>Abrí WhatsApp o WhatsApp Business.</li>

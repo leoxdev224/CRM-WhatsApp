@@ -172,6 +172,32 @@ test('PostgreSQL reserva los puertos sticky y guarda los datos del cambio de IP'
   }
 });
 
+test('PostgreSQL permite conectar con SOCKS5 personalizado solo cuando está probado', async () => {
+  const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const id = randomUUID();
+    await client.query('INSERT INTO organizations (id,name,slug) VALUES ($1::uuid,$1::uuid::text,$1::uuid::text)', [id]);
+    const { rows: [line] } = await client.query(`INSERT INTO channel_accounts
+      (organization_id,display_name,connection_type,connection_status,proxy_label,proxy_encrypted)
+      VALUES ($1,'Prueba','whatsapp_web','disconnected','socks5://155.246.244.75:5542','cifrado')
+      RETURNING id,proxy_sticky_port`, [id]);
+    assert.equal(line.proxy_sticky_port, null);
+    await client.query('SAVEPOINT unverified');
+    await assert.rejects(client.query("UPDATE channel_accounts SET connection_status='connected' WHERE id=$1", [line.id]),
+      { code: '23514', constraint: 'channel_accounts_whatsapp_connected_requires_proxy' });
+    await client.query('ROLLBACK TO SAVEPOINT unverified');
+    const verified = await client.query(`UPDATE channel_accounts SET connection_status='connected',
+      proxy_exit_ip='203.0.113.20',proxy_checked_at=now() WHERE id=$1`, [line.id]);
+    assert.equal(verified.rowCount, 1);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
+});
+
 test('la migración quita la asignación de Citycrm y conserva otros responsables', async () => {
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
   const client = await pool.connect();
