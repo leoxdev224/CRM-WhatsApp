@@ -12,6 +12,8 @@ import { StoredSessionRequired } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
 import { encryptProxy, maskProxy, parseCustomSocks5Proxy, parseProxyUrl, probeChannelProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from '../whatsapp/proxy.js';
 import type { ProxyLocation } from '../whatsapp/proxy.js';
+import { downloadChatImage } from '../whatsapp/chat-images.js';
+import type { ImageReference } from '../whatsapp/chat-images.js';
 
 type Principal = { id: string; display_name: string } & (
   { role: 'operator'; organization_id: string } | { role: 'platform_admin'; organization_id: null }
@@ -86,11 +88,13 @@ export function registerAuth(
   app: FastifyInstance, pool: Pool, whatsapp: WhatsAppManager, probe = probeChannelProxy,
 ) {
   app.decorateRequest('principal', null);
+  let photoDownloads = 0;
   const auditedRoutes: Record<string, string> = {
     'POST /api/auth/login': 'login', 'POST /api/auth/logout': 'logout',
     'POST /api/channels': 'channel.create', 'POST /api/channels/:id/connect': 'channel.connect',
     'POST /api/channels/:id/disconnect': 'channel.disconnect', 'DELETE /api/channels/:id': 'channel.delete', 'PUT /api/channels/:id/proxy': 'channel.proxy.update',
     'PATCH /api/conversations/:id': 'conversation.update', 'POST /api/conversations/:id/notes': 'note.create',
+    'POST /api/conversations/:id/hide': 'conversation.hide',
     'POST /api/diffusion/messages': 'diffusion.message.create', 'DELETE /api/diffusion/messages/:id': 'diffusion.message.delete',
     'PUT /api/diffusion': 'diffusion.configure', 'POST /api/diffusion/start': 'diffusion.start', 'POST /api/diffusion/pause': 'diffusion.pause',
     'POST /api/conversations/:id/messages': 'message.send', 'GET /api/audit': 'audit.read',
@@ -239,6 +243,9 @@ export function registerAuth(
       AND ($5='' OR ($5='unassigned' AND c.assigned_user_id IS NULL) OR c.assigned_user_id::text=$5)
       AND ($8='' OR c.lead_stage=$8)
       AND (${internalConversation})=($9='internal')
+      AND (c.hidden_at IS NULL OR EXISTS (SELECT 1 FROM messages newer
+        WHERE newer.conversation_id=c.id AND newer.organization_id=c.organization_id AND newer.direction='incoming'
+          AND newer.created_at>c.hidden_at AND newer.occurred_at>=date_trunc('second',c.hidden_at)))
       AND ($10='' OR pending_reply.since IS NOT NULL)
       ORDER BY CASE WHEN $11='unanswered' THEN pending_reply.since END DESC NULLS LAST,
         c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
@@ -299,6 +306,33 @@ export function registerAuth(
   });
 
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  app.post('/api/conversations/:id/hide', { preHandler: requireOperator }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const unavailable = { error: 'Conversación no encontrada' };
+    if (!uuidPattern.test(id)) return reply.code(404).send(unavailable);
+    const result = await pool.query('UPDATE conversations SET hidden_at=clock_timestamp() WHERE id=$1 AND organization_id=$2',
+      [id, request.principal!.organization_id]);
+    return result.rowCount ? reply.code(204).send() : reply.code(404).send(unavailable);
+  });
+  app.get('/api/conversations/:id/images/:messageId', { preHandler: requireOperator }, async (request, reply) => {
+    const { id, messageId } = request.params as { id: string; messageId: string };
+    const unavailable = { error: 'La foto no está disponible.' };
+    if (!uuidPattern.test(id) || !uuidPattern.test(messageId)) return reply.code(404).send(unavailable);
+    const { rows: [photo] } = await pool.query<{ reference: ImageReference | null; proxy_encrypted: string | null; channel_account_id: string }>(`
+      SELECT m.metadata->'image' AS reference,a.proxy_encrypted,m.channel_account_id
+      FROM messages m JOIN channel_accounts a ON a.id=m.channel_account_id AND a.organization_id=m.organization_id
+      WHERE m.id=$1 AND m.conversation_id=$2 AND m.organization_id=$3 AND m.message_type='image'
+    `, [messageId, id, request.principal!.organization_id]);
+    if (!photo?.reference || !photo.proxy_encrypted) return reply.code(404).send(unavailable);
+    if (photoDownloads >= 8) return reply.code(429).send({ error: 'Hay varias fotos cargando. Volvé a intentar.' });
+    photoDownloads++;
+    try {
+      const image = await downloadChatImage(photo.reference, photo.proxy_encrypted, photo.channel_account_id);
+      return reply.header('X-Content-Type-Options', 'nosniff').type(image.type).send(image.data);
+    } catch {
+      return reply.code(422).send({ error: 'No se pudo recuperar la foto de WhatsApp.' });
+    } finally { photoDownloads--; }
+  });
   app.patch('/api/conversations/:id', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
     const body = request.body as { status?: unknown; assignedUserId?: unknown; leadStage?: unknown } | null;
@@ -363,7 +397,8 @@ export function registerAuth(
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
       WHERE c.id=$1 AND c.organization_id=$2`, [id, org]);
     if (!conversation.rowCount) return reply.code(404).send({ error: 'Conversación no encontrada' });
-    const messages = await pool.query(`SELECT id,direction,message_type,body,occurred_at,sender_external_id,delivery_status,send_state
+    const messages = await pool.query(`SELECT id,direction,message_type,body,occurred_at,sender_external_id,delivery_status,send_state,
+      (message_type='image' AND metadata ? 'image') AS has_image
       FROM messages WHERE conversation_id=$1 AND organization_id=$2 AND ($3='' OR (occurred_at,id) <
         (SELECT anchor.occurred_at,anchor.id FROM messages anchor WHERE anchor.id::text=$3 AND anchor.conversation_id=$1 AND anchor.organization_id=$2))
       ORDER BY occurred_at DESC,id DESC LIMIT 51`, [id, org, before]);

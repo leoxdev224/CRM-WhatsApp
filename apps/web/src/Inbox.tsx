@@ -139,6 +139,7 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
       {(page > 0 || hasMore) && <nav className="inbox-pagination" aria-label="Páginas de conversaciones"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page + 1}</span><button type="button" disabled={!items || !hasMore} onClick={() => setPage((value) => value + 1)}>Siguiente</button></nav>}
     </section>
     {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)}
+      onHidden={() => { setSelected(null); setPage(0); setRetry(value => value + 1); }}
       onReplySent={() => setRetry(value => value + 1)} onStageChange={internal ? undefined : () => setRetry(value => value + 1)} /> : <div className="inbox-placeholder">
       <div className="inbox-placeholder-content">
         <span className="inbox-placeholder-icon"><Icon name="inbox" /></span>

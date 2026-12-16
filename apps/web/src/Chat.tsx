@@ -6,12 +6,52 @@ import type { FormEvent } from 'react';
 import { avatarTone, contactTitle, initials, messageDay, messageTime } from './chat-display.js';
 import type { LeadStage } from './leads.js';
 
-type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null };
+type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null; has_image?: boolean };
 type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; lead_stage: LeadStage; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
 const types: Record<string, string> = { image: 'Foto', video: 'Video', document: 'Documento', audio: 'Audio', sticker: 'Sticker', location: 'Ubicación', contact: 'Contacto', system: 'Mensaje del sistema' };
 const delivery: Record<number, string> = { 1: 'Pendiente', 2: 'Recibido por WhatsApp', 3: 'Entregado', 4: 'Leído', 5: 'Reproducido' };
 
-export function MessageList({ messages, group = false }: { messages: Message[]; group?: boolean }) {
+function ChatPhoto({ path, token }: { path: string; token: string }) {
+  const [source, setSource] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const active = useRef<{ controller?: AbortController; url?: string }>({});
+  useEffect(() => () => {
+    active.current.controller?.abort();
+    if (active.current.url) URL.revokeObjectURL(active.current.url);
+  }, []);
+
+  async function load() {
+    if (active.current.controller) return;
+    const controller = new AbortController();
+    active.current.controller = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      active.current.url = URL.createObjectURL(blob);
+      setSource(active.current.url);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error && failure.message ? failure.message : 'No se pudo cargar la foto.');
+    } finally {
+      active.current.controller = undefined;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return source ? <a className="chat-photo" href={source} target="_blank" rel="noreferrer" aria-label="Abrir foto en tamaño completo">
+    <img src={source} alt="Foto del chat" />
+  </a> : <div className="chat-photo-action">
+    <button type="button" className="platform-action" disabled={busy} onClick={() => void load()}>{busy ? 'Cargando foto…' : 'Ver foto'}</button>
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+export function MessageList({ messages, group = false, photos }: {
+  messages: Message[]; group?: boolean; photos?: { token: string; path: string };
+}) {
   if (!messages.length) return <p className="chat-empty">No hay mensajes guardados en esta conversación.</p>;
   return <ol className="chat-messages">{messages.map((message, index) => {
     const state = message.delivery_status && message.delivery_status >= 2 ? delivery[message.delivery_status] : message.send_state === 'unknown' || message.send_state === 'sending' ? 'Sin confirmar' : message.send_state === 'submitted' ? 'Enviado, pendiente de confirmación' : message.delivery_status ? delivery[message.delivery_status] : '';
@@ -20,7 +60,8 @@ export function MessageList({ messages, group = false }: { messages: Message[]; 
       {(index === 0 || day !== messageDay(messages[index - 1]!.occurred_at)) && <li className="chat-day"><span>{day}</span></li>}
       <li className={`chat-message ${message.direction === 'outgoing' ? 'outgoing' : 'incoming'}`}>
         <div className="chat-bubble">{group && message.direction === 'incoming' && message.sender_external_id && <span className="chat-sender">{message.sender_external_id}</span>}
-          <p>{message.body || types[message.message_type] || 'Mensaje'}</p>
+          {message.message_type === 'image' && message.has_image && photos && <ChatPhoto path={`${photos.path}/${message.id}`} token={photos.token} />}
+          {(message.body || !message.has_image || !photos) && <p>{message.body || types[message.message_type] || 'Mensaje'}</p>}
           <div className="chat-message-meta"><time dateTime={message.occurred_at}>{messageTime(message.occurred_at)}</time>{state && <span>{state}</span>}</div>
         </div>
       </li>
@@ -28,7 +69,9 @@ export function MessageList({ messages, group = false }: { messages: Message[]; 
   })}</ol>;
 }
 
-export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token: string; id: string; onBack: () => void; onStageChange?: () => void; onReplySent: () => void }) {
+export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }: {
+  token: string; id: string; onBack: () => void; onStageChange?: () => void; onReplySent: () => void; onHidden: () => void;
+}) {
   const instanceId = useId();
   const replyId = `${instanceId}-reply`;
   const detailsId = `${instanceId}-details`;
@@ -39,6 +82,7 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token:
   const [text, setText] = useState('');
   const quickReplies = useChatQuickReplies(token, text, setText);
   const [busy, setBusy] = useState(false);
+  const [hiding, setHiding] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState('');
@@ -83,7 +127,7 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token:
     finally { setLoadingOlder(false); }
   }
   async function send(event: FormEvent) {
-    event.preventDefault(); if (sending.current || uncertain || !text.trim()) return;
+    event.preventDefault(); if (hiding || sending.current || uncertain || !text.trim()) return;
     const content = text; const requestId = crypto.randomUUID();
     sending.current = true;
     setBusy(true); setSendError('');
@@ -106,6 +150,18 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token:
   const messages = [...merged.values()].sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.id.localeCompare(b.id));
   const conversation = data?.conversation;
   const title = conversation ? contactTitle(conversation.contact_name, conversation.kind, conversation.contact_phone) : '';
+  async function hide() {
+    if (hiding || sending.current || !window.confirm(`¿Quitar el chat de ${title} de la Bandeja? Si llega otro mensaje, volverá a aparecer.`)) return;
+    setHiding(true);
+    try {
+      const response = await fetch(`/api/conversations/${id}/hide`, { method: 'POST', headers });
+      if (!response.ok) throw new Error();
+      onHidden();
+    } catch {
+      setSendError('No se pudo quitar el chat de la Bandeja. Intentá nuevamente.');
+      setHiding(false);
+    }
+  }
   return <div className={`chat-workspace${detailsOpen ? ' chat-details-open' : ''}`}>
     <section className="chat-panel" aria-label="Conversación">
       <header className="chat-header">
@@ -114,6 +170,8 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token:
           <span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span>
           <div className="chat-heading"><div className="chat-contact-name"><h2>{title}</h2>{conversation.contact_phone && conversation.contact_phone !== title && <span aria-label={`Número del cliente ${conversation.contact_phone}`}>{conversation.contact_phone}</span>}</div><p>vía <strong>{conversation.channel_name}</strong></p></div>
           <div ref={setToolbar} className="chat-toolbar" />
+          <button type="button" className="platform-action chat-hide" aria-label="Quitar chat de la Bandeja" title="Quitar chat de la Bandeja"
+            disabled={hiding || busy} onClick={() => void hide()}><Icon name="trash" /></button>
           <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
         </>}
       </header>
@@ -122,7 +180,7 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token:
       {data && <>
         <div className="chat-history" ref={historyRef} onScroll={(event) => { const el = event.currentTarget; followNewest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
           {(hasOlder ?? data.hasMore) && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}
-          <MessageList messages={messages} group={data.conversation.kind === 'group'} />
+          <MessageList messages={messages} group={data.conversation.kind === 'group'} photos={{ token, path: `/api/conversations/${id}/images` }} />
         </div>
         <div className="chat-reply-area" {...quickReplies.handlers} onKeyDown={event => {
           quickReplies.handlers.onKeyDown(event);

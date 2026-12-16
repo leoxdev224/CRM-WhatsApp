@@ -118,4 +118,17 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
     VALUES ($1,$2,$3,'test-reply','incoming','Consulta nueva',now()+interval '1 second',now()+interval '1 second') RETURNING id`, [org, channel, conversation]);
   assert.deepEqual((await ordered('unanswered=true')).map(chat => chat.id), [conversation]);
   assert.ok((await arrival())?.endsWith('/' + reply.id));
+  await pool.query("UPDATE messages SET occurred_at=now()-interval '2 seconds',created_at=now()-interval '2 seconds' WHERE id=$1", [reply.id]);
+  const hidden = await app.inject({ method: 'POST', url: `/api/conversations/${conversation}/hide`, headers });
+  assert.equal(hidden.statusCode, 204);
+  assert.ok(!(await ordered()).some(chat => chat.id === conversation));
+  const history = await app.inject({ method: 'GET', url: `/api/conversations/${conversation}/messages`, headers });
+  assert.equal(history.statusCode, 200);
+  assert.ok(history.json().messages.some((message: { id: string }) => message.id === reply.id));
+  const photoEndpoint = `/api/conversations/${conversation}/images/${reply.id}`;
+  assert.equal((await app.inject({ method: 'GET', url: photoEndpoint })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'GET', url: photoEndpoint, headers })).statusCode, 404);
+  await pool.query(`INSERT INTO messages (organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at,created_at)
+    VALUES ($1,$2,$3,'test-after-hide','incoming','Nuevo mensaje',clock_timestamp(),clock_timestamp())`, [org, channel, conversation]);
+  assert.ok((await ordered()).some(chat => chat.id === conversation));
 });
