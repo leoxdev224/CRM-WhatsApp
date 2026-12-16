@@ -202,10 +202,12 @@ export function registerAuth(
   });
   app.get('/api/conversations', { preHandler: requireOperator }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
-    const { search = '', channel = '', status = '', operator = '', stage = '', scope = 'customers', limit = '20', offset = '0' } = query;
+    const { search = '', channel = '', status = '', operator = '', stage = '', scope = 'customers', unanswered = '', order = 'recent', limit = '20', offset = '0' } = query;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if ([search, channel, status, operator, stage, limit, offset].some((value) => typeof value !== 'string') ||
       (scope !== 'customers' && scope !== 'internal') ||
+      (unanswered !== '' && unanswered !== 'true') ||
+      (order !== 'recent' && order !== 'unanswered') ||
       (search as string).length > 100 || (channel !== '' && !uuid.test(channel as string)) ||
       (operator !== '' && operator !== 'unassigned' && !uuid.test(operator as string)) ||
       (status !== '' && !['open', 'pending', 'resolved', 'spam'].includes(status as string)) ||
@@ -216,19 +218,31 @@ export function registerAuth(
       COALESCE(contact.display_name, c.external_id) AS contact_name, ${contactPhone} AS contact_phone,
       account.display_name AS channel_name, account.phone_number AS channel_phone, operator.display_name AS operator_name,
       (account.connection_type='whatsapp_web' AND account.connection_status<>'connected') AS channel_disconnected,
+      (pending_reply.since IS NOT NULL) AS needs_reply,
       last.body AS last_message,last.message_type AS last_message_type,last.direction AS last_message_direction
       FROM conversations c
       JOIN channel_accounts account ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
       LEFT JOIN users operator ON operator.id=c.assigned_user_id AND operator.organization_id=c.organization_id
       LEFT JOIN LATERAL (SELECT body,message_type,direction FROM messages m WHERE m.conversation_id=c.id AND m.organization_id=c.organization_id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1) last ON true
+      LEFT JOIN LATERAL (
+        SELECT occurred_at AS since FROM (
+          SELECT m.direction,m.occurred_at FROM messages m
+          WHERE $9='customers' AND c.kind='individual' AND account.connection_type='whatsapp_web'
+            AND m.conversation_id=c.id AND m.organization_id=c.organization_id
+            AND (m.direction='incoming' OR m.send_state IS NULL OR m.send_state='submitted' OR m.delivery_status>=2)
+          ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1
+        ) latest WHERE latest.direction='incoming'
+      ) pending_reply ON true
       WHERE c.organization_id=$1 AND ($2='' OR position(lower($2) in lower(concat_ws(' ',contact.display_name,contact.phone_number,c.external_id)))>0)
       AND ($3='' OR c.channel_account_id::text=$3) AND ($4='' OR c.status=$4)
       AND ($5='' OR ($5='unassigned' AND c.assigned_user_id IS NULL) OR c.assigned_user_id::text=$5)
       AND ($8='' OR c.lead_stage=$8)
       AND (${internalConversation})=($9='internal')
-      ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
-    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), stage, scope]);
+      AND ($10='' OR pending_reply.since IS NOT NULL)
+      ORDER BY CASE WHEN $11='unanswered' THEN pending_reply.since END DESC NULLS LAST,
+        c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
+    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), stage, scope, unanswered, order]);
     return { conversations: result.rows.slice(0, Number(limit)), hasMore: result.rows.length > Number(limit) };
   });
   app.get('/api/leads/daily', { preHandler: requireOperator }, async (request, reply) => {

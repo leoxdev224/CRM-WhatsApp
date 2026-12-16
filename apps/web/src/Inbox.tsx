@@ -7,7 +7,7 @@ import type { LeadStage } from './leads.js';
 
 type Conversation = {
   id: string; kind: string; contact_name: string; contact_phone: string | null;
-  channel_name: string; channel_phone: string | null; lead_stage: LeadStage; channel_disconnected?: boolean;
+  channel_name: string; channel_phone: string | null; lead_stage: LeadStage; channel_disconnected?: boolean; needs_reply?: boolean;
   last_message: string | null; last_message_type: string | null; last_message_direction: string | null; last_message_at: string | null;
 };
 type Option = { id: string; display_name: string; phone_number?: string | null };
@@ -20,12 +20,14 @@ export function ConversationList({ conversations, onSelect, selected, internal =
     const stage = internal ? undefined : leadStages[item.lead_stage];
     return <li key={item.id}>
       <button type="button" className="conversation-row" aria-pressed={item.id === selected} onClick={() => onSelect?.(item.id)}
-        aria-label={`Abrir conversación con ${title}`} title={[item.contact_phone, item.channel_name, item.channel_phone, stage].filter(Boolean).join(' · ')}>
+        aria-label={`Abrir conversación con ${title}${item.needs_reply ? ', sin responder' : ''}`}
+        title={[item.contact_phone, item.channel_name, item.channel_phone, stage, item.needs_reply && 'Sin responder'].filter(Boolean).join(' · ')}>
         <span className="conversation-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{item.kind === 'group' ? <svg viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" strokeWidth="1.7"/><path d="M3.5 19v-1a5.5 5.5 0 0 1 11 0v1M16 5.5a3 3 0 0 1 0 5.8M16.5 13a5 5 0 0 1 4 5v1" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg> : initials(title)}</span>
         <span className="conversation-content">
           <span className="conversation-primary"><strong>{title}</strong>{item.last_message_at && <time className="conversation-time" dateTime={item.last_message_at}>{inboxTime(item.last_message_at)}</time>}</span>
           <span className="conversation-preview">{item.last_message_direction === 'outgoing' ? 'Vos: ' : ''}{item.last_message || (item.last_message_type ? messageTypes[item.last_message_type] ?? 'Mensaje' : 'Sin mensajes')}</span>
           <span className="conversation-meta"><span className="conversation-line">{item.channel_name}</span>
+            {item.needs_reply && <span className="reply-pending"><Icon name="quick" />Sin responder</span>}
             {item.channel_disconnected && <span className="conversation-status" data-status="spam">Desconectado</span>}
             {stage && <span className="conversation-status" data-status={item.lead_stage}>{stage}</span>}</span>
         </span>
@@ -40,6 +42,7 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
   const [debounced, setDebounced] = useState('');
   const [channel, setChannel] = useState('');
   const [stage, setStage] = useState('');
+  const [unanswered, setUnanswered] = useState(false);
   const [page, setPage] = useState(0);
   const [items, setItems] = useState<Conversation[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -82,6 +85,8 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
     let sequence = 0;
     setItems(null); setError('');
     const params = new URLSearchParams({ search: debounced, channel, stage, scope: internal ? 'internal' : 'customers', limit: '20', offset: String(page * 20) });
+    if (!internal) params.set('order', 'unanswered');
+    if (unanswered) params.set('unanswered', 'true');
     async function load() {
       const current = ++sequence;
       try {
@@ -94,7 +99,7 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
     void load();
     const timer = window.setInterval(() => { void load(); }, 5000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [token, debounced, channel, stage, page, retry, internal]);
+  }, [token, debounced, channel, stage, unanswered, page, retry, internal]);
 
   const title = internal ? 'Chats internos' : 'Bandeja';
   const titleId = internal ? 'internal-inbox-title' : 'inbox-title';
@@ -108,8 +113,9 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
       <div className="inbox-filters">
         <label className="inbox-search"><span className="sr-only">Buscar contacto</span><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" placeholder="Buscar por nombre o número" maxLength={100} value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         {!internal && <div className="inbox-chips">
+          <button type="button" aria-pressed={unanswered} onClick={() => { setUnanswered(value => !value); setStage(''); setPage(0); }}>Sin responder</button>
           {[['', 'Todos'], ...Object.entries(leadStages)].map(([value, label]) =>
-            <button key={value} type="button" aria-pressed={stage === value} onClick={() => { setStage(value!); setPage(0); }}>
+            <button key={value} type="button" aria-pressed={!unanswered && stage === value} onClick={() => { setStage(value!); setUnanswered(false); setPage(0); }}>
               {label}
             </button>)}
         </div>}
@@ -132,7 +138,8 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
       </div>
       {(page > 0 || hasMore) && <nav className="inbox-pagination" aria-label="Páginas de conversaciones"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page + 1}</span><button type="button" disabled={!items || !hasMore} onClick={() => setPage((value) => value + 1)}>Siguiente</button></nav>}
     </section>
-    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)} onStageChange={internal ? undefined : () => setRetry(value => value + 1)} /> : <div className="inbox-placeholder">
+    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)}
+      onReplySent={() => setRetry(value => value + 1)} onStageChange={internal ? undefined : () => setRetry(value => value + 1)} /> : <div className="inbox-placeholder">
       <div className="inbox-placeholder-content">
         <span className="inbox-placeholder-icon"><Icon name="inbox" /></span>
         <h2>Elegí una conversación</h2><p>Abrí un chat de la bandeja para leer y responder.</p>

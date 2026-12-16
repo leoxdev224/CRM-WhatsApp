@@ -89,4 +89,22 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
   assert.ok(customers.includes(conversation));
   assert.ok(!customers.includes(outbound) && !customers.includes(mirrored));
   assert.deepEqual((await report('2026-02-03')).json(), { incoming: 1, converted: 0, lost: 1 });
+  await pool.query('UPDATE conversations SET last_message_at=$2 WHERE id=$1', [conversation, firstInbound]);
+  const ordered = async (query = 'order=unanswered') => {
+    const response = await app.inject({ method: 'GET', url: '/api/conversations?' + query, headers });
+    assert.equal(response.statusCode, 200);
+    return response.json().conversations as { id: string; needs_reply: boolean }[];
+  };
+  assert.equal((await ordered('order=recent'))[0]?.id === conversation, false);
+  assert.equal((await ordered())[0]?.id, conversation);
+  assert.deepEqual((await ordered('unanswered=true')).map(chat => chat.id), [conversation]);
+  const attempted = randomUUID();
+  await pool.query(`INSERT INTO messages (id,organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at,send_state)
+    VALUES ($1,$2,$3,$4,'test-unconfirmed','outgoing','Respuesta',now(),'unknown')`, [attempted, org, channel, conversation]);
+  assert.equal((await ordered())[0]?.needs_reply, true);
+  await pool.query("UPDATE messages SET send_state='submitted' WHERE id=$1", [attempted]);
+  assert.deepEqual(await ordered('unanswered=true'), []);
+  await pool.query(`INSERT INTO messages (organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at)
+    VALUES ($1,$2,$3,'test-reply','incoming','Consulta nueva',now()+interval '1 second')`, [org, channel, conversation]);
+  assert.deepEqual((await ordered('unanswered=true')).map(chat => chat.id), [conversation]);
 });

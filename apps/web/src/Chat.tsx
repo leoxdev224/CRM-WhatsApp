@@ -28,7 +28,7 @@ export function MessageList({ messages, group = false }: { messages: Message[]; 
   })}</ol>;
 }
 
-export function Chat({ token, id, onBack, onStageChange }: { token: string; id: string; onBack: () => void; onStageChange?: () => void }) {
+export function Chat({ token, id, onBack, onStageChange, onReplySent }: { token: string; id: string; onBack: () => void; onStageChange?: () => void; onReplySent: () => void }) {
   const instanceId = useId();
   const replyId = `${instanceId}-reply`;
   const detailsId = `${instanceId}-details`;
@@ -96,6 +96,7 @@ export function Chat({ token, id, onBack, onStageChange }: { token: string; id: 
       if (!response.ok) throw new Error();
       const result = await response.json() as { send_state: string };
       setText(draft => draft === content ? '' : draft); setRetry((value) => value + 1);
+      if (result.send_state === 'submitted') onReplySent();
       if (result.send_state !== 'submitted') { setUncertain(true); setSendError('No se pudo confirmar el envío. Revisá WhatsApp antes de volver a enviar.'); }
     } catch { setUncertain(true); setSendError('No se pudo confirmar el envío. Revisá WhatsApp antes de volver a enviar.'); setRetry((value) => value + 1); }
     finally { sending.current = false; setBusy(false); }

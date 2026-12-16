@@ -50,9 +50,9 @@ test('el historial distingue mensajes y deja claro un envío incierto', () => {
 test('la bandeja muestra datos de una conversación y su último mensaje', () => {
   const html = renderToStaticMarkup(<ConversationList conversations={[{
     id: '1', kind: 'individual', contact_name: 'Lucía', contact_phone: '+5491100011111', channel_name: 'Ventas', channel_phone: '+5491100022222',
-    lead_stage: 'incoming', channel_disconnected: true, last_message: 'Hola', last_message_type: 'text', last_message_direction: 'incoming', last_message_at: '2026-01-01T12:00:00Z',
+    lead_stage: 'incoming', channel_disconnected: true, needs_reply: true, last_message: 'Hola', last_message_type: 'text', last_message_direction: 'incoming', last_message_at: '2026-01-01T12:00:00Z',
   }]} />);
-  for (const text of ['Lucía', 'Ventas', 'Hola', 'Lead entrante', 'Desconectado']) assert.match(html, new RegExp(text));
+  for (const text of ['Lucía', 'Ventas', 'Hola', 'Lead entrante', 'Desconectado', 'Sin responder']) assert.match(html, new RegExp(text));
   assert.doesNotMatch(html, /Abierta|Sin asignar/);
   assert.match(renderToStaticMarkup(<ConversationList conversations={[]} />), /No hay conversaciones/);
 });
