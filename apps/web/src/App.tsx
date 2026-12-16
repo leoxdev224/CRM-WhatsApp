@@ -9,6 +9,7 @@ import { BrandEditor, BrandMark } from './Branding.js';
 import { brandStyle, defaultBrand, getBrand } from './brand.js';
 import { Icon } from './Icon.js';
 import { Diffusion } from './Diffusion.js';
+import { DailyLeads } from './DailyLeads.js';
 import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
@@ -19,7 +20,7 @@ function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
 }
 
-type View = 'inbox' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'campaigns' | 'companies' | 'operators' | 'settings';
+type View = 'inbox' | 'leads' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'campaigns' | 'companies' | 'operators' | 'settings';
 const operatorBrandPath = '/api/organization/brand';
 
 function useTheme(userId: string) {
@@ -73,7 +74,7 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
   const navigation: { id: View; label: string; icon: Parameters<typeof Icon>[0]['name'] }[] = isMaster
     ? [{ id: 'companies', label: 'Empresas', icon: 'companies' }, { id: 'operators', label: 'Operadores', icon: 'contacts' },
       { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }]
-    : [{ id: 'inbox', label: 'Bandeja', icon: 'inbox' }, { id: 'contacts', label: 'Contactos', icon: 'contacts' },
+    : [{ id: 'inbox', label: 'Bandeja', icon: 'inbox' }, { id: 'leads', label: 'Leads por día', icon: 'campaigns' }, { id: 'contacts', label: 'Contactos', icon: 'contacts' },
       { id: 'channels', label: 'Canales', icon: 'channels' }, { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' },
       { id: 'diffusion', label: 'Difusión', icon: 'campaigns' }, { id: 'campaigns', label: 'Campañas', icon: 'campaigns' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }];
 
@@ -97,7 +98,8 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
     </aside>
     <main className="workspace">
       {error && <p role="alert" className="global-error workspace-error">{error}</p>}
-      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} userId={userId} /></div>}
+      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>}
+      {!isMaster && view === 'leads' && <DailyLeads token={token} />}
       {view === 'channels' && <Channels token={token} />}
       {view === 'diffusion' && !isMaster && <Diffusion token={token} />}
       {view === 'quick-replies' && <QuickReplies token={token} master={isMaster} />}

@@ -4,9 +4,10 @@ import { useChatQuickReplies } from './ChatQuickReplies.js';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { avatarTone, contactTitle, initials, messageDay, messageTime } from './chat-display.js';
+import type { LeadStage } from './leads.js';
 
 type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null };
-type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; external_id: string; status: string; assigned_user_id: string | null; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
+type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; lead_stage: LeadStage; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
 const types: Record<string, string> = { image: 'Foto', video: 'Video', document: 'Documento', audio: 'Audio', sticker: 'Sticker', location: 'Ubicación', contact: 'Contacto', system: 'Mensaje del sistema' };
 const delivery: Record<number, string> = { 1: 'Pendiente', 2: 'Recibido por WhatsApp', 3: 'Entregado', 4: 'Leído', 5: 'Reproducido' };
 
@@ -27,7 +28,7 @@ export function MessageList({ messages, group = false }: { messages: Message[]; 
   })}</ol>;
 }
 
-export function Chat({ token, id, onBack }: { token: string; id: string; onBack: () => void }) {
+export function Chat({ token, id, onBack, onStageChange }: { token: string; id: string; onBack: () => void; onStageChange: () => void }) {
   const [data, setData] = useState<ChatData | null>(null);
   const [older, setOlder] = useState<Message[]>([]);
   const [hasOlder, setHasOlder] = useState<boolean | null>(null);
@@ -35,6 +36,7 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
   const [text, setText] = useState('');
   const quickReplies = useChatQuickReplies(token, text, setText);
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState('');
   const [uncertain, setUncertain] = useState(false);
@@ -78,8 +80,9 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
     finally { setLoadingOlder(false); }
   }
   async function send(event: FormEvent) {
-    event.preventDefault(); if (busy || uncertain || !text.trim()) return;
+    event.preventDefault(); if (sending.current || uncertain || !text.trim()) return;
     const content = text; const requestId = crypto.randomUUID();
+    sending.current = true;
     setBusy(true); setSendError('');
     try {
       const response = await fetch(path, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: requestId, text: content }) });
@@ -89,10 +92,10 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
       }
       if (!response.ok) throw new Error();
       const result = await response.json() as { send_state: string };
-      setText(''); setRetry((value) => value + 1);
+      setText(draft => draft === content ? '' : draft); setRetry((value) => value + 1);
       if (result.send_state !== 'submitted') { setUncertain(true); setSendError('No se pudo confirmar el envío. Revisá WhatsApp antes de volver a enviar.'); }
     } catch { setUncertain(true); setSendError('No se pudo confirmar el envío. Revisá WhatsApp antes de volver a enviar.'); setRetry((value) => value + 1); }
-    finally { setBusy(false); }
+    finally { sending.current = false; setBusy(false); }
   }
   const merged = new Map<string, Message>();
   for (const message of [...older, ...(data?.messages ?? [])]) merged.set(message.id, message);
@@ -105,7 +108,7 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
         <button type="button" className="chat-back" aria-label="Volver a la bandeja" onClick={onBack}><Icon name="back" /></button>
         {conversation && <>
           <span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span>
-          <div className="chat-heading"><h2>{title}</h2><p>{conversation.contact_phone && <>•••• {conversation.contact_phone.slice(-4)} <span aria-hidden="true">·</span> </>}vía <strong>{conversation.channel_name}</strong></p></div>
+          <div className="chat-heading"><div className="chat-contact-name"><h2>{title}</h2>{conversation.contact_phone && conversation.contact_phone !== title && <span aria-label={`Número del cliente ${conversation.contact_phone}`}>{conversation.contact_phone}</span>}</div><p>vía <strong>{conversation.channel_name}</strong></p></div>
           <div ref={setToolbar} className="chat-toolbar" />
           <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls="chat-details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
         </>}
@@ -117,7 +120,13 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
           {(hasOlder ?? data.hasMore) && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}
           <MessageList messages={messages} group={data.conversation.kind === 'group'} />
         </div>
-        <div className="chat-reply-area" {...quickReplies.handlers}>
+        <div className="chat-reply-area" {...quickReplies.handlers} onKeyDown={event => {
+          quickReplies.handlers.onKeyDown(event);
+          if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229 || !(event.target instanceof HTMLTextAreaElement)) return;
+          event.preventDefault();
+          if (!event.repeat) event.target.form?.requestSubmit();
+        }}>
         {quickReplies.suggestions}
         {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
         {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}>
@@ -127,6 +136,10 @@ export function Chat({ token, id, onBack }: { token: string; id: string; onBack:
         </div>
       </>}
     </section>
-    {data && <ConversationDetails token={token} id={id} conversation={data.conversation} toolbar={toolbar} refresh={() => setRetry((value) => value + 1)} />}
+    {data && <ConversationDetails token={token} id={id} conversation={data.conversation} toolbar={toolbar} onStageChange={lead_stage => {
+      setData(current => current && { ...current, conversation: { ...current.conversation, lead_stage } });
+      setRetry(value => value + 1);
+      onStageChange();
+    }} />}
   </div>;
 }

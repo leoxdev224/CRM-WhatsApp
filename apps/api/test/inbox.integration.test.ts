@@ -21,9 +21,9 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
   await pool.query('INSERT INTO organizations (id,name,slug) VALUES ($1,$1::uuid::text,$1::uuid::text),($2,$2::uuid::text,$2::uuid::text)', [org, other]);
   await pool.query("INSERT INTO users (id,organization_id,email,display_name,role) VALUES ($1,$2,$3,'Operadora','operator')", [user, org, `${user}@example.test`]);
   await pool.query("INSERT INTO auth_sessions (token_hash,user_id,expires_at,mfa_verified) VALUES ($1,$2,now()+interval '1 hour',false)", [createHash('sha256').update(token).digest('hex'), user]);
-  await pool.query("INSERT INTO channel_accounts (id,organization_id,display_name,phone_number) VALUES ($1,$2,'Línea A','+5491100012345')", [channel, org]);
+  await pool.query("INSERT INTO channel_accounts (id,organization_id,display_name,phone_number,connection_type,connection_status) VALUES ($1,$2,'Línea A','+5491100012345','whatsapp_web','disconnected')", [channel, org]);
   await pool.query("INSERT INTO contacts (id,organization_id,display_name) VALUES ($1,$2,'Cliente prueba')", [contact, org]);
-  await pool.query("INSERT INTO conversations (id,organization_id,channel_account_id,contact_id,external_id,assigned_user_id,last_message_at) VALUES ($1,$2,$3,$4,'cliente@s.whatsapp.net',$5,now())", [conversation, org, channel, contact, user]);
+  await pool.query("INSERT INTO conversations (id,organization_id,channel_account_id,contact_id,external_id,assigned_user_id,last_message_at) VALUES ($1,$2,$3,$4,'5491100012346@s.whatsapp.net',$5,now())", [conversation, org, channel, contact, user]);
   await pool.query("INSERT INTO conversations (organization_id,channel_account_id,kind,external_id,last_message_at) VALUES ($1,$2,'group','grupo@g.us',now()-interval '1 minute')", [org, channel]);
   const foreignChannel = randomUUID();
   await pool.query("INSERT INTO channel_accounts (id,organization_id,display_name,phone_number) VALUES ($1,$2,'Otra organización','+5491100099999')", [foreignChannel, other]);
@@ -35,8 +35,10 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
   const result = response.json();
   assert.equal(result.conversations.length, 1);
   assert.equal(result.conversations[0].contact_name, 'Cliente prueba');
+  assert.equal(result.conversations[0].contact_phone, '+5491100012346');
   assert.equal(result.conversations[0].last_message, 'Último mensaje');
   assert.equal(result.conversations[0].channel_name, 'Línea A');
+  assert.equal(result.conversations[0].channel_disconnected, true);
   assert.equal(result.hasMore, false);
   const firstPage = (await app.inject({ method: 'GET', url: '/api/conversations?limit=1', headers })).json();
   assert.equal(firstPage.hasMore, true);
@@ -53,4 +55,18 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
   assert.equal(options.json().channels.length, 1);
   assert.equal(options.json().channels[0].id, channel);
   assert.equal(options.json().operators[0].id, user);
+
+  const firstInbound = '2026-02-04T02:59:59Z'; // 3 de febrero, 23:59:59, hora argentina.
+  await pool.query('UPDATE messages SET occurred_at=$1 WHERE conversation_id=$2', [firstInbound, conversation]);
+  const patch = (leadStage: string) => app.inject({ method: 'PATCH', url: `/api/conversations/${conversation}`, headers, payload: { leadStage } });
+  assert.equal((await patch('invalid')).statusCode, 400);
+  assert.equal((await patch('converted')).json().lead_stage, 'converted');
+  assert.equal((await patch('lost')).json().lead_stage, 'lost');
+  await pool.query('UPDATE conversation_activity SET created_at=$2 WHERE conversation_id=$1', [conversation, firstInbound]);
+  const list = (await app.inject({ method: 'GET', url: '/api/conversations?stage=lost', headers })).json();
+  assert.deepEqual(list.conversations.map((item: { id: string }) => item.id), [conversation]);
+  const report = (day: string) => app.inject({ method: 'GET', url: `/api/leads/daily?day=${day}`, headers });
+  assert.deepEqual((await report('2026-02-03')).json(), { incoming: 1, converted: 0, lost: 1 });
+  assert.deepEqual((await report('2026-02-04')).json(), { incoming: 0, converted: 0, lost: 0 });
+  assert.equal((await report('2026-02-30')).statusCode, 400);
 });

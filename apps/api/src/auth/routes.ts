@@ -26,6 +26,7 @@ const sessionToken = (request: FastifyRequest) => {
 type ChannelProxyInput = { proxyUrl?: unknown; stickyPort?: unknown };
 type ProxyProof = ProxyLocation & { label: string; sharedIp: boolean };
 const duplicateStickyPort = 'El puerto sticky ya está en uso. Elegí otro puerto.';
+const contactPhone = "COALESCE(contact.phone_number,'+' || substring(c.external_id FROM '^([1-9][0-9]{6,14})@s[.]whatsapp[.]net$'))";
 const verifiedProxy = `a.proxy_encrypted IS NOT NULL AND a.proxy_exit_ip IS NOT NULL AND a.proxy_checked_at IS NOT NULL
   AND (a.proxy_label ~ '^socks5h?://([0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{1,5}$'
     OR (a.proxy_sticky_port IS NOT NULL AND a.proxy_label ~ '^socks5h?://gw[.]dataimpulse[.]com:'))`;
@@ -180,17 +181,19 @@ export function registerAuth(
   });
   app.get('/api/conversations', { preHandler: requireOperator }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
-    const { search = '', channel = '', status = '', operator = '', limit = '20', offset = '0' } = query;
+    const { search = '', channel = '', status = '', operator = '', stage = '', limit = '20', offset = '0' } = query;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if ([search, channel, status, operator, limit, offset].some((value) => typeof value !== 'string') ||
+    if ([search, channel, status, operator, stage, limit, offset].some((value) => typeof value !== 'string') ||
       (search as string).length > 100 || (channel !== '' && !uuid.test(channel as string)) ||
       (operator !== '' && operator !== 'unassigned' && !uuid.test(operator as string)) ||
       (status !== '' && !['open', 'pending', 'resolved', 'spam'].includes(status as string)) ||
+      (stage !== '' && !['incoming', 'converted', 'lost'].includes(stage as string)) ||
       !/^\d+$/.test(limit as string) || Number(limit) < 1 || Number(limit) > 100 ||
       !/^\d+$/.test(offset as string) || Number(offset) > 100000) return reply.code(400).send({ error: 'Filtros inválidos' });
-    const result = await pool.query(`SELECT c.id,c.channel_account_id,c.contact_id,c.kind,c.status,c.last_message_at,c.assigned_user_id,
-      COALESCE(contact.display_name, c.external_id) AS contact_name, contact.phone_number AS contact_phone,
+    const result = await pool.query(`SELECT c.id,c.channel_account_id,c.contact_id,c.kind,c.status,c.lead_stage,c.last_message_at,c.assigned_user_id,
+      COALESCE(contact.display_name, c.external_id) AS contact_name, ${contactPhone} AS contact_phone,
       account.display_name AS channel_name, account.phone_number AS channel_phone, operator.display_name AS operator_name,
+      (account.connection_type='whatsapp_web' AND account.connection_status<>'connected') AS channel_disconnected,
       last.body AS last_message,last.message_type AS last_message_type,last.direction AS last_message_direction
       FROM conversations c
       JOIN channel_accounts account ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
@@ -200,9 +203,42 @@ export function registerAuth(
       WHERE c.organization_id=$1 AND ($2='' OR position(lower($2) in lower(concat_ws(' ',contact.display_name,contact.phone_number,c.external_id)))>0)
       AND ($3='' OR c.channel_account_id::text=$3) AND ($4='' OR c.status=$4)
       AND ($5='' OR ($5='unassigned' AND c.assigned_user_id IS NULL) OR c.assigned_user_id::text=$5)
+      AND ($8='' OR c.lead_stage=$8)
       ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
-    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset)]);
+    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), stage]);
     return { conversations: result.rows.slice(0, Number(limit)), hasMore: result.rows.length > Number(limit) };
+  });
+  app.get('/api/leads/daily', { preHandler: requireOperator }, async (request, reply) => {
+    const { day } = request.query as { day?: unknown };
+    if (typeof day !== 'string' || !/^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$/.test(day)) {
+      return reply.code(400).send({ error: 'Fecha inválida' });
+    }
+    const date = new Date(day);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
+      return reply.code(400).send({ error: 'Fecha inválida' });
+    }
+    const { rows: [totals] } = await pool.query(`WITH period AS (
+      SELECT $2::date::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' AS starts_at,
+             ($2::date + 1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' AS ends_at
+    ), lead_chats AS (
+      SELECT c.id FROM conversations c JOIN channel_accounts a
+        ON a.id=c.channel_account_id AND a.organization_id=c.organization_id
+      WHERE c.organization_id=$1 AND c.kind='individual' AND a.connection_type='whatsapp_web'
+    ), latest_stage AS (
+      SELECT DISTINCT ON (e.conversation_id) e.new_value
+      FROM conversation_activity e JOIN lead_chats c ON c.id=e.conversation_id CROSS JOIN period p
+      WHERE e.organization_id=$1 AND e.field='lead_stage' AND e.created_at>=p.starts_at AND e.created_at<p.ends_at
+      ORDER BY e.conversation_id,e.created_at DESC,e.id DESC
+    )
+    SELECT (SELECT count(*)::int FROM lead_chats c CROSS JOIN period p
+      JOIN LATERAL (SELECT m.occurred_at FROM messages m
+        WHERE m.conversation_id=c.id AND m.organization_id=$1 AND m.direction='incoming'
+        ORDER BY m.occurred_at,m.id LIMIT 1) first_message
+      ON first_message.occurred_at>=p.starts_at AND first_message.occurred_at<p.ends_at) AS incoming,
+      count(*) FILTER (WHERE new_value='converted')::int AS converted,
+      count(*) FILTER (WHERE new_value='lost')::int AS lost FROM latest_stage`, [request.principal!.organization_id, day]);
+    reply.header('Cache-Control', 'no-store');
+    return totals;
   });
   app.get('/api/inbox/options', { preHandler: requireOperator }, async (request) => {
     const org = request.principal!.organization_id;
@@ -216,8 +252,9 @@ export function registerAuth(
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   app.patch('/api/conversations/:id', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;
-    const body = request.body as { status?: unknown; assignedUserId?: unknown } | null;
-    if (!uuidPattern.test(id) || !body || (body.status === undefined && body.assignedUserId === undefined) ||
+    const body = request.body as { status?: unknown; assignedUserId?: unknown; leadStage?: unknown } | null;
+    if (!uuidPattern.test(id) || !body || (body.status === undefined && body.assignedUserId === undefined && body.leadStage === undefined) ||
+      (body.leadStage !== undefined && (typeof body.leadStage !== 'string' || !['incoming', 'converted', 'lost'].includes(body.leadStage))) ||
       (body.status !== undefined && (typeof body.status !== 'string' || !['open', 'pending', 'resolved'].includes(body.status))) ||
       (body.assignedUserId !== undefined && body.assignedUserId !== null && (typeof body.assignedUserId !== 'string' || !uuidPattern.test(body.assignedUserId)))) return reply.code(400).send({ error: 'Datos inválidos' });
     const org = request.principal!.organization_id;
@@ -225,18 +262,24 @@ export function registerAuth(
     try {
       await client.query('BEGIN');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [id]);
-      const current = await client.query<{status: string; assigned_user_id: string | null}>('SELECT status,assigned_user_id FROM conversations WHERE id=$1 AND organization_id=$2 FOR UPDATE', [id, org]);
+      const current = await client.query<{status: string; assigned_user_id: string | null; lead_stage: string}>('SELECT status,assigned_user_id,lead_stage FROM conversations WHERE id=$1 AND organization_id=$2 FOR UPDATE', [id, org]);
       if (!current.rowCount) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Conversación no encontrada' }); }
       if (body.assignedUserId && !(await client.query("SELECT 1 FROM users WHERE id=$1 AND organization_id=$2 AND role='operator' AND status='active' AND archived_at IS NULL", [body.assignedUserId, org])).rowCount) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Responsable inválido' }); }
       const old = current.rows[0]!;
       const assigned = body.assignedUserId === undefined ? old.assigned_user_id : body.assignedUserId as string | null;
       const status = body.status === undefined ? old.status : body.status as string;
-      await client.query('UPDATE conversations SET status=$1,assigned_user_id=$2 WHERE id=$3 AND organization_id=$4', [status, assigned, id, org]);
-      for (const [field, previous, next] of [['status', old.status, status], ['assigned_user_id', old.assigned_user_id, assigned]]) {
+      const leadStage = body.leadStage === undefined ? old.lead_stage : body.leadStage as string;
+      if (body.status !== undefined || body.assignedUserId !== undefined) {
+        await client.query('UPDATE conversations SET status=$1,assigned_user_id=$2 WHERE id=$3 AND organization_id=$4', [status, assigned, id, org]);
+      }
+      if (leadStage !== old.lead_stage) {
+        await client.query('UPDATE conversations SET lead_stage=$1 WHERE id=$2 AND organization_id=$3', [leadStage, id, org]);
+      }
+      for (const [field, previous, next] of [['status', old.status, status], ['assigned_user_id', old.assigned_user_id, assigned], ['lead_stage', old.lead_stage, leadStage]]) {
         if (previous !== next) await client.query('INSERT INTO conversation_activity (organization_id,conversation_id,actor_id,field,old_value,new_value) VALUES ($1,$2,$3,$4,$5,$6)', [org,id,request.principal!.id,field,previous,next]);
       }
       await client.query('COMMIT');
-      return { status, assigned_user_id: assigned };
+      return { status, assigned_user_id: assigned, ...(body.leadStage !== undefined ? { lead_stage: leadStage } : {}) };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
   app.get('/api/conversations/:id/:section', { preHandler: requireOperator }, async (request, reply) => {
@@ -265,7 +308,7 @@ export function registerAuth(
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuid.test(id) || typeof before !== 'string' || (before !== '' && !uuid.test(before))) return reply.code(400).send({ error: 'Solicitud inválida' });
     const org = request.principal!.organization_id;
-    const conversation = await pool.query(`SELECT c.id,c.kind,c.status,c.assigned_user_id,contact.phone_number AS contact_phone,c.external_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
+    const conversation = await pool.query(`SELECT c.id,c.kind,c.status,c.lead_stage,c.assigned_user_id,${contactPhone} AS contact_phone,c.external_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
       a.display_name AS channel_name,a.phone_number AS channel_phone,a.connection_type
       FROM conversations c JOIN channel_accounts a ON a.id=c.channel_account_id AND a.organization_id=c.organization_id
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
