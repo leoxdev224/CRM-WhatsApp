@@ -615,6 +615,8 @@ h1, h2, h3 { font-family: inherit; }
 .conversation-meta { gap: 8px; min-width: 0; align-items: center; }
 .reply-pending { display: inline-flex; align-items: center; gap: 4px; border-radius: var(--radius-chip); padding: 2px 6px; color: var(--brand-ink); background: var(--selection); font-weight: 700; white-space: nowrap; }
 .reply-pending .ui-icon { width: 13px; height: 13px; }
+.inbox-sound small { display: block; color: var(--muted); margin: 4px 0; }
+.inbox-sound [aria-pressed='true'] { color: var(--brand-ink); }
 .conversation-line { min-width: 0; }
 .conversation-list .conversation-status { display: inline-flex; gap: 4px; align-items: center; padding: 0; border: 0; background: transparent; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 500; }
 .conversation-list .conversation-status::before, .diffusion-line-state::before { content: ''; flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--status-color, var(--muted)); }

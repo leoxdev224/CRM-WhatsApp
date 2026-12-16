@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
+import { InboxSound } from './InboxSound.js';
 import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
 import { QuickReplies } from './QuickReplies.js';
@@ -88,6 +89,7 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
       </nav>
       <div className="sidebar-bottom">
         {!isMaster && online !== undefined && <p className="online-lines" data-online={online > 0}><span />{online} {online === 1 ? 'línea conectada' : 'líneas conectadas'}</p>}
+        {!isMaster && <InboxSound token={token} />}
         <ThemeButton theme={theme} />
         <details className="profile-menu">
           <summary aria-label={`Menú de ${name}`}><span className="user-avatar" aria-hidden="true">{initials(name)}</span>

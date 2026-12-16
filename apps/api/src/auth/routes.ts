@@ -278,6 +278,17 @@ export function registerAuth(
     reply.header('Cache-Control', 'no-store');
     return totals;
   });
+  app.get('/api/inbox/arrivals', { preHandler: requireOperator }, async (request) => {
+    const { rows: [latest] } = await pool.query<{ cursor: string }>(`
+      SELECT to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US') || '/' || m.id::text AS cursor
+      FROM messages m JOIN conversations c ON c.id=m.conversation_id AND c.organization_id=m.organization_id
+      JOIN channel_accounts account ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
+      WHERE m.organization_id=$1 AND m.direction='incoming' AND c.kind='individual'
+        AND account.connection_type='whatsapp_web' AND NOT ${internalConversation}
+      ORDER BY m.created_at DESC,m.id DESC LIMIT 1
+    `, [request.principal!.organization_id]);
+    return { cursor: latest?.cursor ?? null };
+  });
   app.get('/api/inbox/options', { preHandler: requireOperator }, async (request) => {
     const org = request.principal!.organization_id;
     const [channels, operators] = await Promise.all([
