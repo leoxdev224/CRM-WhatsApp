@@ -8,6 +8,7 @@ import { registerQuickReplyRoutes } from './quick-replies.js';
 import { registerDiffusion } from './diffusions.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
+import { StoredSessionRequired } from '../whatsapp/manager.js';
 import { generateMessageIDV2 } from '@whiskeysockets/baileys';
 import { encryptProxy, maskProxy, parseCustomSocks5Proxy, parseProxyUrl, probeChannelProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from '../whatsapp/proxy.js';
 import type { ProxyLocation } from '../whatsapp/proxy.js';
@@ -47,6 +48,9 @@ const internalConversation = `(c.kind='individual' AND account.connection_type='
 const verifiedProxy = `a.proxy_encrypted IS NOT NULL AND a.proxy_exit_ip IS NOT NULL AND a.proxy_checked_at IS NOT NULL
   AND (a.proxy_label ~ '^socks5h?://([0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{1,5}$'
     OR (a.proxy_sticky_port IS NOT NULL AND a.proxy_label ~ '^socks5h?://gw[.]dataimpulse[.]com:'))`;
+const storedSession = `NOT a.needs_new_qr AND EXISTS (
+  SELECT 1 FROM whatsapp_auth_state s WHERE s.channel_account_id=a.id AND s.key_type='credentials' AND s.key_id='main'
+)`;
 
 function stickyPortConflict(error: unknown) {
   const pgError = error as { code?: string; constraint?: string };
@@ -400,6 +404,7 @@ export function registerAuth(
       id,phone_number,display_name,connection_status,connection_type,proxy_label,proxy_exit_ip,proxy_country_code,proxy_checked_at,
       proxy_sticky_port,proxy_previous_ip,proxy_changed_ip,proxy_ip_changed_at,needs_new_qr,
       (phone_number IS NOT NULL OR provider_account_id IS NOT NULL) AS linked_account,
+      (${storedSession}) AS can_resume,
       (${verifiedProxy}) AS proxy_ready
       FROM channel_accounts a WHERE organization_id=$1 AND a.archived_at IS NULL`, [request.principal!.organization_id]);
     return { channels: result.rows.map((channel) => {
@@ -442,23 +447,28 @@ export function registerAuth(
   }
   app.post('/api/channels/:id/connect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { rows: [state] } = await pool.query<{ available: boolean; ready: boolean; previous_status: string; changed: boolean }>(`WITH available AS (
+    const resumeOnly = (request.body as { resumeOnly?: unknown } | null)?.resumeOnly === true;
+    const { rows: [state] } = await pool.query<{ available: boolean; ready: boolean; can_resume: boolean; previous_status: string; changed: boolean }>(`WITH available AS (
       SELECT id FROM organizations WHERE id=$2 AND status='active' FOR SHARE
     ), target AS MATERIALIZED (
-      SELECT a.id,a.connection_status AS previous_status,(${verifiedProxy}) AS ready
+      SELECT a.id,a.connection_status AS previous_status,(${verifiedProxy}) AS ready,(${storedSession}) AS can_resume
       FROM channel_accounts a JOIN available o ON a.organization_id=o.id
       WHERE a.id=$1 AND a.archived_at IS NULL FOR UPDATE OF a
     ), starting AS (
       UPDATE channel_accounts a SET connection_status='awaiting_qr' FROM target t
-      WHERE a.id=t.id AND t.ready AND t.previous_status IN ('revoked','disconnected') RETURNING a.id
+      WHERE a.id=t.id AND t.ready AND (NOT $3::boolean OR t.can_resume) AND t.previous_status IN ('revoked','disconnected') RETURNING a.id
     )
     SELECT EXISTS (SELECT 1 FROM available) AS available,
       (SELECT ready FROM target) AS ready, (SELECT previous_status FROM target) AS previous_status,
-      EXISTS (SELECT 1 FROM starting) AS changed`, [id, request.principal!.organization_id]);
+      (SELECT can_resume FROM target) AS can_resume,
+      EXISTS (SELECT 1 FROM starting) AS changed`, [id, request.principal!.organization_id, resumeOnly]);
     if (!state?.available) return reply.code(404).send({ error: 'Empresa no disponible.' });
     if (!state.ready) return reply.code(409).send({ error: 'Probá y guardá el proxy SOCKS5 antes de generar el QR.' });
-    try { await whatsapp.start(id); return reply.code(202).send({ status: 'starting' }); }
-    catch {
+    const qrRequired = { error: 'La línea necesita un nuevo QR.' };
+    if (resumeOnly && !state.can_resume) return reply.code(409).send(qrRequired);
+    try { await whatsapp.start(id, resumeOnly); return reply.code(202).send({ status: 'starting' }); }
+    catch (error) {
+      if (error instanceof StoredSessionRequired) return reply.code(409).send(qrRequired);
       if (state.changed) await pool.query("UPDATE channel_accounts SET connection_status=$2 WHERE id=$1 AND connection_status='awaiting_qr'", [id, state.previous_status]);
       return reply.code(503).send({ error: 'No se pudo iniciar la conexión. Comprobá que el proxy esté disponible.' });
     }

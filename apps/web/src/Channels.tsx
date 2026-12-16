@@ -14,6 +14,7 @@ type Channel = {
   proxy_sticky_port?: number | null;
   proxy_country_code?: string | null;
   proxy_ready?: boolean;
+  can_resume?: boolean;
   linked_account?: boolean;
   proxy_previous_ip?: string | null;
   proxy_changed_ip?: string | null;
@@ -65,6 +66,21 @@ function ChannelActions({ channel, onPair, token, refresh }: {
   const proxy = channel.proxy_ready && channel.proxy_exit_ip
     ? { exitIp: channel.proxy_exit_ip, countryCode: channel.proxy_country_code ?? undefined } : undefined;
   const resume = ['starting', 'qr'].includes(status);
+  const canReconnect = Boolean(proxy && linked && channel.can_resume && status === 'disconnected');
+
+  async function reconnect() {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const response = await fetch(`/api/channels/${channel.id}/connect`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resumeOnly: true }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'No se pudo reconectar la sesión.');
+    } catch (failure) {
+      setFeedback({ text: failure instanceof Error ? failure.message : 'No se pudo reconectar la sesión.', error: true });
+    } finally { refresh(); setBusy(false); }
+  }
 
   async function changeLine() {
     const confirmation = linked
@@ -91,9 +107,11 @@ function ChannelActions({ channel, onPair, token, refresh }: {
   }
 
   return <div className="channel-card-actions channel-actions">
-    {status !== 'connected' && (!linked || proxy) && <button type="button" className="channel-secondary" disabled={busy}
+    {canReconnect ? <button type="button" className="channel-secondary" disabled={busy} onClick={() => void reconnect()}>
+      {busy ? 'Reconectando…' : 'Reconectar sesión'}
+    </button> : status !== 'connected' && !(status === 'starting' && linked && channel.can_resume) && (!linked || proxy) && <button type="button" className="channel-secondary" disabled={busy}
       onClick={() => onPair({ id: channel.id, name: channel.display_name, proxy, linked, resume, port: channel.proxy_sticky_port ?? undefined })}>
-      {resume ? 'Ver QR' : linked && !['needs_new_qr', 'qr_expired'].includes(status) ? 'Reconectar' : 'Vincular por QR'}
+      {resume ? 'Ver QR' : 'Vincular por QR'}
     </button>}
     <button type="button" className="channel-danger" disabled={busy || (!linked && resume)} onClick={() => void changeLine()}>
       {linked ? 'Desvincular WhatsApp' : 'Quitar línea'}

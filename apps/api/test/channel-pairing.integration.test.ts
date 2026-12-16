@@ -18,11 +18,12 @@ test('se prueba y guarda el proxy antes de generar un QR y se protege la línea 
   const proxy = { proxyUrl: 'socks5://prueba:contraseña@gw.dataimpulse.com:824', stickyPort: 17_751 };
   let probes = 0;
   let starts = 0;
+  let lastResumeOnly = false;
   let fail = true;
   registerAuth(app, pool, {
     get: () => ({ state: 'disconnected' }),
     isActive: () => false,
-    start: async () => { starts++; throw new Error('Proxy caído antes del QR'); },
+    start: async (_: string, resumeOnly: boolean) => { starts++; lastResumeOnly = resumeOnly; throw new Error('Proxy caído antes del QR'); },
   } as unknown as WhatsAppManager, async () => {
     probes++;
     if (fail) throw new Error('No responde');
@@ -62,6 +63,15 @@ test('se prueba y guarda el proxy antes de generar un QR y se protege la línea 
   assert.equal(probes, 2);
   assert.equal((await app.inject({ method: 'POST', url: path + '/connect', headers })).statusCode, 503);
   assert.equal(starts, 1);
+  assert.equal(lastResumeOnly, false);
+  const reconnect = () => app.inject({ method: 'POST', url: path + '/connect', headers, payload: { resumeOnly: true } });
+  assert.equal((await reconnect()).statusCode, 409);
+  assert.equal(starts, 1);
+  await pool.query("INSERT INTO whatsapp_auth_state (channel_account_id,key_type,key_id,encrypted_value) VALUES ($1,'credentials','main','fixture')", [row.id]);
+  assert.equal((await reconnect()).statusCode, 503);
+  assert.equal(lastResumeOnly, true);
+  assert.equal(starts, 2);
+  await pool.query('DELETE FROM whatsapp_auth_state WHERE channel_account_id=$1', [row.id]);
   assert.equal((await pool.query('SELECT connection_status FROM channel_accounts WHERE id=$1', [row.id])).rows[0].connection_status, 'disconnected');
   const disposable = '/api/channels/' + (await create({})).json().id;
   const remove = (url: string) => app.inject({ method: 'DELETE', url, headers });
