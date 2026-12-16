@@ -7,7 +7,7 @@ import type { LeadStage } from './leads.js';
 
 type Conversation = { lead_stage: LeadStage; contact_name: string; contact_phone: string | null; kind: string; channel_name: string; channel_phone: string | null };
 type Note = { id: string; body: string; author: string; created_at: string };
-export function ConversationDetails({ token, id, conversation, onStageChange, toolbar }: { token: string; id: string; conversation: Conversation; onStageChange: (stage: LeadStage) => void; toolbar?: HTMLElement | null }) {
+export function ConversationDetails({ token, id, detailsId, conversation, onStageChange, toolbar }: { token: string; id: string; detailsId: string; conversation: Conversation; onStageChange?: (stage: LeadStage) => void; toolbar?: HTMLElement | null }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -33,7 +33,7 @@ export function ConversationDetails({ token, id, conversation, onStageChange, to
     try {
       const response = await fetch(path, { method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ leadStage }) });
       if (!response.ok) throw new Error();
-      onStageChange(leadStage);
+      onStageChange?.(leadStage);
     } catch { setError('No se pudo guardar el cambio. Intentá nuevamente.'); } finally { setBusy(false); }
   }
   async function addNote(event: FormEvent) {
@@ -46,21 +46,21 @@ export function ConversationDetails({ token, id, conversation, onStageChange, to
     } catch { setError('No se pudo guardar la nota. Intentá nuevamente.'); } finally { setBusy(false); }
   }
   const title = contactTitle(conversation.contact_name, conversation.kind, conversation.contact_phone);
-  return <aside id="chat-details" className="conversation-details" aria-labelledby="chat-details-title">
-    {toolbar && createPortal(<label>Etapa<select value={conversation.lead_stage} disabled={busy} onChange={event => void update(event.target.value as LeadStage)}>
+  return <aside id={detailsId} className="conversation-details" aria-labelledby={`${detailsId}-title`}>
+    {toolbar && onStageChange && createPortal(<label>Etapa<select value={conversation.lead_stage} disabled={busy} onChange={event => void update(event.target.value as LeadStage)}>
       {Object.entries(leadStages).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label>, toolbar)}
-    <h3 id="chat-details-title">Detalles</h3>
+    <h3 id={`${detailsId}-title`}>Detalles</h3>
     <div className="details-contact"><span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span><div className="chat-contact-name"><strong>{title}</strong>{conversation.contact_phone && conversation.contact_phone !== title && <span aria-label={`Número del cliente ${conversation.contact_phone}`}>{conversation.contact_phone}</span>}</div></div>
     <div className="details-controls">
       <div className="details-line"><span>Línea</span><span><strong>{conversation.channel_name}</strong>{conversation.channel_phone && <small>{conversation.channel_phone}</small>}</span></div>
       {conversation.kind === 'individual' && !conversation.contact_phone && <div className="details-line"><span>Número del cliente</span><span>No disponible</span></div>}
-      <div className="details-line"><span>Etapa</span><strong>{leadStages[conversation.lead_stage]}</strong></div>
+      {onStageChange && <div className="details-line"><span>Etapa</span><strong>{leadStages[conversation.lead_stage]}</strong></div>}
     </div>
     {error && <p role="alert" className="chat-alert">{error}</p>}
-    <section className="details-notes" aria-labelledby="notes-title"><h4 id="notes-title">Notas internas</h4>
+    <section className="details-notes" aria-labelledby={`${detailsId}-notes`}><h4 id={`${detailsId}-notes`}>Notas internas</h4>
       {notes.length === 0 ? <p className="details-hint">Todavía no hay notas.</p> : <ul className="detail-list">{notes.map((item) => <li key={item.id}><p>{item.body}</p><small>{item.author} · {new Date(item.created_at).toLocaleString('es-AR')}</small></li>)}</ul>}
-      <details className="note-entry"><summary>Agregar nota</summary><form onSubmit={addNote} className="note-form"><label htmlFor="internal-note">Nueva nota</label><textarea id="internal-note" maxLength={4000} rows={2} value={note} onChange={(event) => setNote(event.target.value)} /><button type="submit" disabled={busy || !note.trim()}>Guardar nota</button></form></details>
+      <details className="note-entry"><summary>Agregar nota</summary><form onSubmit={addNote} className="note-form"><label htmlFor={`${detailsId}-note`}>Nueva nota</label><textarea id={`${detailsId}-note`} maxLength={4000} rows={2} value={note} onChange={(event) => setNote(event.target.value)} /><button type="submit" disabled={busy || !note.trim()}>Guardar nota</button></form></details>
     </section>
   </aside>;
 }

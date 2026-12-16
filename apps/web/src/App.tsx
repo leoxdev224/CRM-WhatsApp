@@ -20,7 +20,7 @@ function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
 }
 
-type View = 'inbox' | 'leads' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'campaigns' | 'companies' | 'operators' | 'settings';
+type View = 'inbox' | 'leads' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'internal' | 'campaigns' | 'companies' | 'operators' | 'settings';
 const operatorBrandPath = '/api/organization/brand';
 
 function useTheme(userId: string) {
@@ -82,7 +82,7 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
     <aside className="sidebar">
       <BrandMark brand={brand} />
       <nav className="side-nav" aria-label="Navegación principal">
-        {navigation.map(item => <button key={item.id} type="button" aria-current={view === item.id ? 'page' : undefined} onClick={() => setView(item.id)}>
+        {navigation.map(item => <button key={item.id} type="button" aria-current={view === item.id || (view === 'internal' && item.id === 'diffusion') ? 'page' : undefined} onClick={() => setView(item.id)}>
           <Icon name={item.icon} />{item.label}
         </button>)}
       </nav>
@@ -101,7 +101,8 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
       {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>}
       {!isMaster && view === 'leads' && <DailyLeads token={token} />}
       {view === 'channels' && <Channels token={token} />}
-      {view === 'diffusion' && !isMaster && <Diffusion token={token} />}
+      {view === 'diffusion' && !isMaster && <Diffusion token={token} onOpenInternal={() => setView('internal')} />}
+      {view === 'internal' && !isMaster && <div className="workspace-content"><Inbox token={token} onBackToDiffusion={() => setView('diffusion')} /></div>}
       {view === 'quick-replies' && <QuickReplies token={token} master={isMaster} />}
       {isMaster && (view === 'companies' || view === 'operators' || view === 'settings') &&
         <div className="platform-workspace"><Platform key={view} token={token} section={view} /></div>}

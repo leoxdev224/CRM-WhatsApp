@@ -27,6 +27,23 @@ type ChannelProxyInput = { proxyUrl?: unknown; stickyPort?: unknown };
 type ProxyProof = ProxyLocation & { label: string; sharedIp: boolean };
 const duplicateStickyPort = 'El puerto sticky ya está en uso. Elegí otro puerto.';
 const contactPhone = "COALESCE(contact.phone_number,'+' || substring(c.external_id FROM '^([1-9][0-9]{6,14})@s[.]whatsapp[.]net$'))";
+// Match an owned number or the same direct WhatsApp message captured on two company lines.
+const internalConversation = `(c.kind='individual' AND account.connection_type='whatsapp_web' AND (
+  EXISTS (SELECT 1 FROM channel_accounts own WHERE own.organization_id=c.organization_id
+    AND own.connection_type='whatsapp_web' AND (own.provider_account_id=c.external_id
+      OR substring(c.external_id FROM '^([1-9][0-9]{6,14})@s[.]whatsapp[.]net$')=ltrim(own.phone_number, '+')))
+  OR EXISTS (SELECT 1 FROM channel_diffusion_lines l WHERE l.organization_id=c.organization_id AND l.account_jid=c.external_id)
+  OR EXISTS (
+    SELECT 1 FROM messages original
+    JOIN channel_accounts peer ON peer.organization_id=original.organization_id
+      AND peer.id<>original.channel_account_id AND peer.connection_type='whatsapp_web'
+    JOIN messages mirror ON mirror.organization_id=peer.organization_id AND mirror.channel_account_id=peer.id
+      AND mirror.provider_message_id=original.provider_message_id AND mirror.direction<>original.direction
+    JOIN conversations mirror_chat ON mirror_chat.id=mirror.conversation_id
+      AND mirror_chat.organization_id=mirror.organization_id AND mirror_chat.kind='individual'
+    WHERE original.conversation_id=c.id AND original.organization_id=c.organization_id
+  )
+))`;
 const verifiedProxy = `a.proxy_encrypted IS NOT NULL AND a.proxy_exit_ip IS NOT NULL AND a.proxy_checked_at IS NOT NULL
   AND (a.proxy_label ~ '^socks5h?://([0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{1,5}$'
     OR (a.proxy_sticky_port IS NOT NULL AND a.proxy_label ~ '^socks5h?://gw[.]dataimpulse[.]com:'))`;
@@ -181,9 +198,10 @@ export function registerAuth(
   });
   app.get('/api/conversations', { preHandler: requireOperator }, async (request, reply) => {
     const query = request.query as Record<string, unknown>;
-    const { search = '', channel = '', status = '', operator = '', stage = '', limit = '20', offset = '0' } = query;
+    const { search = '', channel = '', status = '', operator = '', stage = '', scope = 'customers', limit = '20', offset = '0' } = query;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if ([search, channel, status, operator, stage, limit, offset].some((value) => typeof value !== 'string') ||
+      (scope !== 'customers' && scope !== 'internal') ||
       (search as string).length > 100 || (channel !== '' && !uuid.test(channel as string)) ||
       (operator !== '' && operator !== 'unassigned' && !uuid.test(operator as string)) ||
       (status !== '' && !['open', 'pending', 'resolved', 'spam'].includes(status as string)) ||
@@ -204,8 +222,9 @@ export function registerAuth(
       AND ($3='' OR c.channel_account_id::text=$3) AND ($4='' OR c.status=$4)
       AND ($5='' OR ($5='unassigned' AND c.assigned_user_id IS NULL) OR c.assigned_user_id::text=$5)
       AND ($8='' OR c.lead_stage=$8)
+      AND (${internalConversation})=($9='internal')
       ORDER BY c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
-    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), stage]);
+    [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), stage, scope]);
     return { conversations: result.rows.slice(0, Number(limit)), hasMore: result.rows.length > Number(limit) };
   });
   app.get('/api/leads/daily', { preHandler: requireOperator }, async (request, reply) => {
@@ -221,9 +240,10 @@ export function registerAuth(
       SELECT $2::date::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' AS starts_at,
              ($2::date + 1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' AS ends_at
     ), lead_chats AS (
-      SELECT c.id FROM conversations c JOIN channel_accounts a
-        ON a.id=c.channel_account_id AND a.organization_id=c.organization_id
-      WHERE c.organization_id=$1 AND c.kind='individual' AND a.connection_type='whatsapp_web'
+      SELECT c.id FROM conversations c JOIN channel_accounts account
+        ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
+      WHERE c.organization_id=$1 AND c.kind='individual' AND account.connection_type='whatsapp_web'
+        AND NOT ${internalConversation}
     ), latest_stage AS (
       SELECT DISTINCT ON (e.conversation_id) e.new_value
       FROM conversation_activity e JOIN lead_chats c ON c.id=e.conversation_id CROSS JOIN period p

@@ -69,4 +69,24 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
   assert.deepEqual((await report('2026-02-03')).json(), { incoming: 1, converted: 0, lost: 1 });
   assert.deepEqual((await report('2026-02-04')).json(), { incoming: 0, converted: 0, lost: 0 });
   assert.equal((await report('2026-02-30')).statusCode, 400);
+
+  const peer = randomUUID(), outbound = randomUUID(), mirrored = randomUUID();
+  await pool.query(`INSERT INTO channel_accounts (id,organization_id,display_name,connection_type,phone_number,provider_account_id)
+    VALUES ($1,$2,'Otra línea','whatsapp_web','+5491100012347','5491100012347@s.whatsapp.net')`, [peer, org]);
+  await pool.query(`INSERT INTO conversations (id,organization_id,channel_account_id,contact_id,external_id)
+    VALUES ($1,$3,$4,$6,'5491100012347@s.whatsapp.net'),($2,$3,$5,$6,'1234567890@lid')`,
+  [outbound, mirrored, org, channel, peer, contact]);
+  await pool.query(`INSERT INTO messages (organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at)
+    VALUES ($1,$2,$4,'test-internal','outgoing','Prueba interna',$6),($1,$3,$5,'test-internal','incoming','Prueba interna',$6)`,
+  [org, channel, peer, outbound, mirrored, firstInbound]);
+  const threads = async (scope: string) => {
+    const result = await app.inject({ method: 'GET', url: `/api/conversations?scope=${scope}`, headers });
+    assert.equal(result.statusCode, 200);
+    return result.json().conversations.map((item: { id: string }) => item.id);
+  };
+  assert.deepEqual(new Set(await threads('internal')), new Set([outbound, mirrored]));
+  const customers = await threads('customers');
+  assert.ok(customers.includes(conversation));
+  assert.ok(!customers.includes(outbound) && !customers.includes(mirrored));
+  assert.deepEqual((await report('2026-02-03')).json(), { incoming: 1, converted: 0, lost: 1 });
 });

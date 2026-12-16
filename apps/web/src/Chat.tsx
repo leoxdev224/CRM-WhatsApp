@@ -1,7 +1,7 @@
 import { Icon } from './Icon.js';
 import { ConversationDetails } from './ConversationDetails.js';
 import { useChatQuickReplies } from './ChatQuickReplies.js';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { avatarTone, contactTitle, initials, messageDay, messageTime } from './chat-display.js';
 import type { LeadStage } from './leads.js';
@@ -28,7 +28,10 @@ export function MessageList({ messages, group = false }: { messages: Message[]; 
   })}</ol>;
 }
 
-export function Chat({ token, id, onBack, onStageChange }: { token: string; id: string; onBack: () => void; onStageChange: () => void }) {
+export function Chat({ token, id, onBack, onStageChange }: { token: string; id: string; onBack: () => void; onStageChange?: () => void }) {
+  const instanceId = useId();
+  const replyId = `${instanceId}-reply`;
+  const detailsId = `${instanceId}-details`;
   const [data, setData] = useState<ChatData | null>(null);
   const [older, setOlder] = useState<Message[]>([]);
   const [hasOlder, setHasOlder] = useState<boolean | null>(null);
@@ -110,7 +113,7 @@ export function Chat({ token, id, onBack, onStageChange }: { token: string; id: 
           <span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span>
           <div className="chat-heading"><div className="chat-contact-name"><h2>{title}</h2>{conversation.contact_phone && conversation.contact_phone !== title && <span aria-label={`Número del cliente ${conversation.contact_phone}`}>{conversation.contact_phone}</span>}</div><p>vía <strong>{conversation.channel_name}</strong></p></div>
           <div ref={setToolbar} className="chat-toolbar" />
-          <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls="chat-details" onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
+          <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
         </>}
       </header>
       {error && <p className="chat-alert" role="alert">{error} <button type="button" onClick={() => setRetry((value) => value + 1)}>Reintentar</button></p>}
@@ -130,16 +133,16 @@ export function Chat({ token, id, onBack, onStageChange }: { token: string; id: 
         {quickReplies.suggestions}
         {sendError && <p className="chat-alert" role="alert">{sendError} {uncertain && <button type="button" onClick={() => { setUncertain(false); setSendError(''); }}>Ya revisé el estado</button>}</p>}
         {data.conversation.connection_type === 'whatsapp_web' ? <form className="chat-compose" onSubmit={send}>
-          <label className="sr-only" htmlFor="chat-reply">Tu respuesta</label>
-          <div><button type="button" className="platform-action attach-button" aria-label="Adjuntar" disabled title="Adjuntar archivos todavía no está disponible"><svg className="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9" /></svg></button><textarea id="chat-reply" placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" aria-label="Enviar" disabled={busy || uncertain || !text.trim()}>{busy ? 'Enviando…' : <><span>Enviar</span><Icon name="send" /></>}</button></div>
+          <label className="sr-only" htmlFor={replyId}>Tu respuesta</label>
+          <div><button type="button" className="platform-action attach-button" aria-label="Adjuntar" disabled title="Adjuntar archivos todavía no está disponible"><svg className="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9" /></svg></button><textarea id={replyId} placeholder="Escribí una respuesta…" maxLength={4096} rows={2} value={text} onChange={(event) => setText(event.target.value)} /><button className="button-primary" aria-label="Enviar" disabled={busy || uncertain || !text.trim()}>{busy ? 'Enviando…' : <><span>Enviar</span><Icon name="send" /></>}</button></div>
         </form> : <p className="chat-empty">Este canal de ejemplo no permite enviar mensajes.</p>}
         </div>
       </>}
     </section>
-    {data && <ConversationDetails token={token} id={id} conversation={data.conversation} toolbar={toolbar} onStageChange={lead_stage => {
+    {data && <ConversationDetails token={token} id={id} detailsId={detailsId} conversation={data.conversation} toolbar={toolbar} onStageChange={onStageChange && (lead_stage => {
       setData(current => current && { ...current, conversation: { ...current.conversation, lead_stage } });
       setRetry(value => value + 1);
       onStageChange();
-    }} />}
+    })} />}
   </div>;
 }

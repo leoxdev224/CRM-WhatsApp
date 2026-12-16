@@ -73,7 +73,7 @@ function encode(file: File) {
   });
 }
 
-export function Diffusion({ token }: { token: string }) {
+export function Diffusion({ token, onOpenInternal }: { token: string; onOpenInternal: () => void }) {
   const [lines, setLines] = useState<Line[]>();
   const [data, setData] = useState<Data>();
   const [form, setForm] = useState<Settings>(defaults);
@@ -200,7 +200,8 @@ export function Diffusion({ token }: { token: string }) {
   const previewFile = file?.name ?? (!content ? previewItem?.file_name : undefined);
 
   return <div className="platform-workspace"><div className="platform diffusion-page">
-    <header className="inbox-header"><h1>Difusión</h1><p>Programá mensajes entre las líneas de WhatsApp de tu empresa.</p></header>
+    <header className="inbox-header"><h1>Difusión</h1><p>Programá mensajes entre las líneas de WhatsApp de tu empresa.</p>
+      <button type="button" className="platform-action" onClick={onOpenInternal}>Ver chats internos</button></header>
     {error && <p className="global-error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!lines ? (error ? <button type="button" className="platform-action" onClick={() => {
