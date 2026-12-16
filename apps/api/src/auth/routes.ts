@@ -243,7 +243,7 @@ export function registerAuth(
   app.get('/api/inbox/options', { preHandler: requireOperator }, async (request) => {
     const org = request.principal!.organization_id;
     const [channels, operators] = await Promise.all([
-      pool.query('SELECT id,display_name,phone_number FROM channel_accounts WHERE organization_id=$1 ORDER BY display_name,id', [org]),
+      pool.query('SELECT id,display_name,phone_number FROM channel_accounts WHERE organization_id=$1 AND archived_at IS NULL ORDER BY display_name,id', [org]),
       pool.query("SELECT id,display_name FROM users WHERE organization_id=$1 AND role='operator' AND status='active' AND archived_at IS NULL ORDER BY display_name,id", [org]),
     ]);
     return { channels: channels.rows, operators: operators.rows };
@@ -381,7 +381,7 @@ export function registerAuth(
       proxy_sticky_port,proxy_previous_ip,proxy_changed_ip,proxy_ip_changed_at,needs_new_qr,
       (phone_number IS NOT NULL OR provider_account_id IS NOT NULL) AS linked_account,
       (${verifiedProxy}) AS proxy_ready
-      FROM channel_accounts a WHERE organization_id=$1`, [request.principal!.organization_id]);
+      FROM channel_accounts a WHERE organization_id=$1 AND a.archived_at IS NULL`, [request.principal!.organization_id]);
     return { channels: result.rows.map((channel) => {
       if (channel.connection_type !== 'whatsapp_web') return channel;
       const live = whatsapp.get(channel.id);
@@ -417,7 +417,7 @@ export function registerAuth(
   async function ownChannel(request: FastifyRequest, reply: FastifyReply) {
     const id = (request.params as { id: string }).id;
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) { await reply.code(404).send({ error: 'Canal no encontrado' }); return; }
-    const result = await pool.query("SELECT id FROM channel_accounts WHERE id=$1 AND organization_id=$2 AND connection_type='whatsapp_web'", [id, request.principal!.organization_id]);
+    const result = await pool.query("SELECT id FROM channel_accounts WHERE id=$1 AND organization_id=$2 AND connection_type='whatsapp_web' AND archived_at IS NULL", [id, request.principal!.organization_id]);
     if (!result.rowCount) await reply.code(404).send({ error: 'Canal no encontrado' });
   }
   app.post('/api/channels/:id/connect', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
@@ -427,7 +427,7 @@ export function registerAuth(
     ), target AS MATERIALIZED (
       SELECT a.id,a.connection_status AS previous_status,(${verifiedProxy}) AS ready
       FROM channel_accounts a JOIN available o ON a.organization_id=o.id
-      WHERE a.id=$1 FOR UPDATE OF a
+      WHERE a.id=$1 AND a.archived_at IS NULL FOR UPDATE OF a
     ), starting AS (
       UPDATE channel_accounts a SET connection_status='awaiting_qr' FROM target t
       WHERE a.id=t.id AND t.ready AND t.previous_status IN ('revoked','disconnected') RETURNING a.id
@@ -458,7 +458,7 @@ export function registerAuth(
     const { id } = request.params as { id: string };
     const org = request.principal!.organization_id;
     const unavailable = { error: 'Desvinculá la línea antes de cambiar su proxy.' };
-    const editable = "connection_status IN ('disconnected','revoked') AND phone_number IS NULL AND provider_account_id IS NULL";
+    const editable = "archived_at IS NULL AND connection_status IN ('disconnected','revoked') AND phone_number IS NULL AND provider_account_id IS NULL";
     if (whatsapp.isActive(id) || !(await pool.query(
       `SELECT 1 FROM channel_accounts WHERE id=$1 AND organization_id=$2 AND ${editable}`, [id, org],
     )).rowCount) return reply.code(409).send(unavailable);
@@ -479,16 +479,26 @@ export function registerAuth(
   });
   app.delete('/api/channels/:id', { preHandler: [requireOperator, ownChannel] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const retained = { error: 'Solo se puede eliminar una línea sin vincular, sin sesión activa y sin historial.' };
+    const retained = { error: 'Desvinculá la línea y cerrá su sesión antes de quitarla.' };
     if (whatsapp.isActive(id)) return reply.code(409).send(retained);
     try {
-      const deleted = await pool.query(`DELETE FROM channel_accounts a WHERE a.id=$1 AND a.organization_id=$2
-        AND a.connection_type='whatsapp_web' AND a.connection_status IN ('disconnected','revoked')
-        AND a.phone_number IS NULL AND a.provider_account_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM whatsapp_auth_state s WHERE s.channel_account_id=a.id)
-        AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.channel_account_id=a.id AND c.organization_id=a.organization_id)`,
+      const { rows: [result] } = await pool.query<{ removed: boolean }>(`WITH eligible AS MATERIALIZED (
+        SELECT a.id, EXISTS (SELECT 1 FROM conversations c
+          WHERE c.channel_account_id=a.id AND c.organization_id=a.organization_id) AS has_history
+        FROM channel_accounts a WHERE a.id=$1 AND a.organization_id=$2 AND a.archived_at IS NULL
+          AND a.connection_type='whatsapp_web' AND a.connection_status IN ('disconnected','revoked')
+          AND a.phone_number IS NULL AND a.provider_account_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM whatsapp_auth_state s WHERE s.channel_account_id=a.id)
+        FOR UPDATE OF a
+      ), archived AS (
+        UPDATE channel_accounts a SET archived_at=now(),proxy_encrypted=NULL,proxy_label=NULL,
+          proxy_exit_ip=NULL,proxy_country_code=NULL,proxy_checked_at=NULL
+        FROM eligible e WHERE a.id=e.id AND e.has_history RETURNING a.id
+      ), deleted AS (
+        DELETE FROM channel_accounts a USING eligible e WHERE a.id=e.id AND NOT e.has_history RETURNING a.id
+      ) SELECT EXISTS (SELECT 1 FROM archived UNION ALL SELECT 1 FROM deleted) AS removed`,
         [id, request.principal!.organization_id]);
-      return deleted.rowCount ? reply.code(204).send() : reply.code(409).send(retained);
+      return result?.removed ? reply.code(204).send() : reply.code(409).send(retained);
     } catch (error) {
       if ((error as { code?: string }).code === '23503') return reply.code(409).send(retained);
       throw error;

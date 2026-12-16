@@ -20,6 +20,7 @@ test('se prueba y guarda el proxy antes de generar un QR y se protege la línea 
   let starts = 0;
   let fail = true;
   registerAuth(app, pool, {
+    get: () => ({ state: 'disconnected' }),
     isActive: () => false,
     start: async () => { starts++; throw new Error('Proxy caído antes del QR'); },
   } as unknown as WhatsAppManager, async () => {
@@ -69,8 +70,18 @@ test('se prueba y guarda el proxy antes de generar un QR y se protege la línea 
   const { rows: [contact] } = await pool.query("INSERT INTO contacts (organization_id,display_name) VALUES ($1,'Prueba') RETURNING id", [org]);
   await pool.query('INSERT INTO conversations (organization_id,channel_account_id,contact_id,external_id) VALUES ($1,$2,$3,$4)',
     [org, row.id, contact.id, 'prueba-historial']);
-  assert.equal((await remove(path)).statusCode, 409);
   await pool.query("UPDATE channel_accounts SET connection_status='connected', phone_number='+5491100001001' WHERE id=$1", [row.id]);
   assert.equal((await app.inject({ method: 'PUT', url: path + '/proxy', headers, payload: proxy })).statusCode, 409);
   assert.equal((await remove(path)).statusCode, 409);
+  await pool.query("UPDATE channel_accounts SET connection_status='revoked', phone_number=NULL WHERE id=$1", [row.id]);
+  assert.equal((await remove(path)).statusCode, 204);
+  const archived = (await pool.query('SELECT archived_at,proxy_sticky_port FROM channel_accounts WHERE id=$1', [row.id])).rows[0];
+  assert.ok(archived.archived_at instanceof Date);
+  assert.equal(archived.proxy_sticky_port, null);
+  const lines = await app.inject({ method: 'GET', url: '/api/channels', headers });
+  assert.deepEqual(lines.json().channels, []);
+  const inbox = await app.inject({ method: 'GET', url: '/api/conversations', headers });
+  assert.equal(inbox.json().conversations[0].channel_account_id, row.id);
+  assert.equal((await app.inject({ method: 'POST', url: path + '/connect', headers })).statusCode, 404);
+  assert.equal((await create(proxy)).statusCode, 201);
 });

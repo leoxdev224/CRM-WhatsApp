@@ -69,7 +69,7 @@ function ChannelActions({ channel, onPair, token, refresh }: {
   async function changeLine() {
     const confirmation = linked
       ? `¿Desvincular ${channel.display_name} del CRM? Los chats guardados se conservan.`
-      : `¿Eliminar la línea ${channel.display_name}? Si tiene historial, el CRM la conservará.`;
+      : `¿Quitar ${channel.display_name} de Canales? Si tiene chats, seguirán disponibles en la Bandeja.`;
     if (!window.confirm(confirmation)) return;
     setBusy(true);
     setFeedback(null);
@@ -96,7 +96,7 @@ function ChannelActions({ channel, onPair, token, refresh }: {
       {resume ? 'Ver QR' : linked && !['needs_new_qr', 'qr_expired'].includes(status) ? 'Reconectar' : 'Vincular por QR'}
     </button>}
     <button type="button" className="channel-danger" disabled={busy || (!linked && resume)} onClick={() => void changeLine()}>
-      {linked ? 'Desvincular WhatsApp' : 'Eliminar línea'}
+      {linked ? 'Desvincular WhatsApp' : 'Quitar línea'}
     </button>
     {linked && !proxy && status !== 'connected' && <p className="channel-error">Desvinculá la línea para configurar un proxy probado y volver a vincularla.</p>}
     {feedback && <p className={feedback.error ? 'channel-error' : ''} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
