@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
+import { createAuthStore } from '../src/whatsapp/store.js';
 
 test('la bandeja filtra y pagina sin exponer conversaciones de otra organización', async (t) => {
   const pool = new pg.Pool({ connectionTimeoutMillis: 3000 });
@@ -131,4 +132,15 @@ test('la bandeja filtra y pagina sin exponer conversaciones de otra organizació
   await pool.query(`INSERT INTO messages (organization_id,channel_account_id,conversation_id,provider_message_id,direction,body,occurred_at,created_at)
     VALUES ($1,$2,$3,'test-after-hide','incoming','Nuevo mensaje',clock_timestamp(),clock_timestamp())`, [org, channel, conversation]);
   assert.ok((await ordered()).some(chat => chat.id === conversation));
+  process.env.WHATSAPP_SESSION_KEY ??= 'ab'.repeat(32);
+  const auth = await createAuthStore(pool, channel);
+  await auth.state.keys.set({ 'lid-mapping': { '987654321_reverse': '5491100012346' } });
+  await pool.query("UPDATE conversations SET external_id='987654321@lid' WHERE id=$1", [conversation]);
+  const phoneView = await app.inject({ method: 'GET', url: `/api/conversations/${conversation}/messages`, headers });
+  assert.equal(phoneView.json().conversation.contact_phone, '+5491100012346');
+  assert.equal(phoneView.json().conversation.phone_mapping_value, undefined);
+  const dailyContacts = await app.inject({ method: 'GET', url: '/api/leads/daily/contacts?day=2026-02-03', headers });
+  assert.equal(dailyContacts.statusCode, 200);
+  assert.deepEqual(dailyContacts.json().contacts.map((entry: { contact_phone: string }) => entry.contact_phone), ['+5491100012346']);
+  assert.equal(dailyContacts.json().contacts[0].phone_mapping_value, undefined);
 });

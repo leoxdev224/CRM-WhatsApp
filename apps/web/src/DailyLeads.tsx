@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { inboxDayKey } from './chat-display.js';
 import type { LeadStage } from './leads.js';
+import { leadStages } from './leads.js';
 
 const metrics: [LeadStage, string][] = [
   ['incoming', 'Leads entrantes'], ['converted', 'Convertidos'], ['lost', 'Leads perdidos'],
@@ -26,6 +27,50 @@ const demoLeads = [
   ['rociowin753', '15:28', 0],
 ] as const;
 const currency = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
+const leadTime = new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+type DailyContact = { id: string; contact_name: string; contact_phone: string | null; first_message_at: string; lead_stage: LeadStage };
+
+function DailyContactList({ token, day }: { token: string; day: string }) {
+  const [page, setPage] = useState(0);
+  const [result, setResult] = useState<{ contacts: DailyContact[]; hasMore: boolean }>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    setResult(undefined);
+    async function load() {
+      try {
+        const response = await fetch(`/api/leads/daily/contacts?day=${encodeURIComponent(day)}&offset=${page * 50}`, {
+          headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+        });
+        if (!response.ok) throw new Error();
+        const data = await response.json() as { contacts: DailyContact[]; hasMore: boolean };
+        if (!controller.signal.aborted) { setResult(data); setError(false); }
+      } catch { if (!controller.signal.aborted) setError(true); }
+      finally { if (!controller.signal.aborted) timer = setTimeout(() => void load(), 15_000); }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [token, day, page]);
+  return <section className="platform-section">
+    <h2>Clientes registrados</h2>
+    {error && <p role="alert">No se pudo cargar el listado.</p>}
+    {!result ? <p>Cargando clientes…</p> : result.contacts.length === 0 ? <p>Sin clientes registrados en esta fecha.</p> :
+      <div className="demo-leads-table-wrap"><table className="demo-leads-table">
+        <thead><tr><th scope="col">Cliente</th><th scope="col">Teléfono</th><th scope="col">Hora</th><th scope="col">Etapa actual</th></tr></thead>
+        <tbody>{result.contacts.map(contact => <tr key={contact.id}>
+          <td>{contact.contact_name.endsWith('@lid') ? 'Contacto de WhatsApp' : contact.contact_name}</td>
+          <td>{contact.contact_phone ?? 'No disponible'}</td>
+          <td>{leadTime.format(new Date(contact.first_message_at))}</td>
+          <td>{leadStages[contact.lead_stage]}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    {(page > 0 || result?.hasMore) && <nav className="inbox-pagination" aria-label="Páginas de clientes">
+      <button type="button" disabled={page === 0} onClick={() => setPage(value => value - 1)}>Anterior</button>
+      <span>Página {page + 1}</span><button type="button" disabled={!result?.hasMore} onClick={() => setPage(value => value + 1)}>Siguiente</button>
+    </nav>}
+  </section>;
+}
 
 export function DemoLeadsReport() {
   const converted = demoLeads.filter(([, , amount]) => amount > 0).length;
@@ -41,8 +86,8 @@ export function DemoLeadsReport() {
     </dl>
     <div className="demo-leads-table-wrap"><table className="demo-leads-table">
       <caption>Listado de clientes (ARS)</caption>
-      <thead><tr><th scope="col">Usuario</th><th scope="col">Hora</th><th scope="col">Estado</th><th scope="col">Carga</th></tr></thead>
-      <tbody>{demoLeads.map(([name, hour, amount]) => <tr key={name}><td>{name}</td><td>{hour}</td>
+      <thead><tr><th scope="col">Usuario</th><th scope="col">Teléfono</th><th scope="col">Hora</th><th scope="col">Estado</th><th scope="col">Carga</th></tr></thead>
+      <tbody>{demoLeads.map(([name, hour, amount]) => <tr key={name}><td>{name}</td><td>—</td><td>{hour}</td>
         <td><span className="conversation-status" data-status={amount ? 'incoming' : 'pending'}>{amount ? 'Convertido' : 'Pendiente'}</span></td>
         <td>{amount ? currency.format(amount) : '—'}</td></tr>)}</tbody>
     </table></div>
@@ -75,7 +120,7 @@ export function DailyLeads({ token }: { token: string }) {
       <div className="lead-report-tabs" aria-label="Tipo de informe"><button type="button" className="platform-action" aria-pressed={!demo} onClick={() => setDemo(false)}>Resultados reales</button>
         <button type="button" className="platform-action" aria-pressed={demo} onClick={() => setDemo(true)}>Demostración</button></div>
     </header>
-    {demo ? <DemoLeadsReport /> : <section className="platform-section">
+    {demo ? <DemoLeadsReport /> : <><section className="platform-section">
       <label>Fecha <input type="date" value={day} max={inboxDayKey(new Date())} onChange={event => {
         if (event.target.value) { setError(''); setDay(event.target.value); }
       }} /></label>
@@ -84,6 +129,6 @@ export function DailyLeads({ token }: { token: string }) {
         {metrics.map(([stage, label]) => <div key={stage}><dt>{label}</dt><dd>{result?.day === day ? result.totals[stage] : '—'}</dd></div>)}
       </dl>
       <p>Los entrantes se cuentan por su primer mensaje. Los convertidos y perdidos se cuentan por la última etapa marcada en la fecha elegida.</p>
-    </section>}
+    </section><DailyContactList key={day} day={day} token={token} /></>}
   </div></div>;
 }

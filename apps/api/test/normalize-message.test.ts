@@ -34,3 +34,9 @@ test('las fotos exigen una URL de WhatsApp y se verifica su contenido al descifr
   encrypted[0] = encrypted[0]! ^ 1;
   await assert.rejects(decodeChatImage(encrypted, reference), /Foto inválida/);
 });
+
+test('el número de un LID se toma del identificador telefónico alternativo', () => {
+  const normalized = normalizeMessage({ key: { id: 'phone', fromMe: false, remoteJid: '123456789@lid',
+    remoteJidAlt: '5491100012346@s.whatsapp.net' }, messageTimestamp: 1700000000, message: { conversation: 'Hola' } });
+  assert.equal(normalized?.contactPhone, '+5491100012346');
+});

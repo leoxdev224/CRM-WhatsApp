@@ -14,6 +14,7 @@ import { encryptProxy, maskProxy, parseCustomSocks5Proxy, parseProxyUrl, probeCh
 import type { ProxyLocation } from '../whatsapp/proxy.js';
 import { downloadChatImage } from '../whatsapp/chat-images.js';
 import type { ImageReference } from '../whatsapp/chat-images.js';
+import { phoneFromStoredLid } from '../whatsapp/store.js';
 
 type Principal = { id: string; display_name: string } & (
   { role: 'operator'; organization_id: string } | { role: 'platform_admin'; organization_id: null }
@@ -29,7 +30,23 @@ const sessionToken = (request: FastifyRequest) => {
 type ChannelProxyInput = { proxyUrl?: unknown; stickyPort?: unknown };
 type ProxyProof = ProxyLocation & { label: string; sharedIp: boolean };
 const duplicateStickyPort = 'El puerto sticky ya está en uso. Elegí otro puerto.';
-const contactPhone = "COALESCE(contact.phone_number,'+' || substring(c.external_id FROM '^([1-9][0-9]{6,14})@s[.]whatsapp[.]net$'))";
+const contactPhone = `COALESCE(contact.phone_number,'+' || substring(c.external_id FROM '^([1-9][0-9]{6,14})@s[.]whatsapp[.]net$'),
+  (SELECT m.metadata->>'contactPhone' FROM messages m WHERE m.conversation_id=c.id AND m.organization_id=c.organization_id
+    AND m.metadata->>'contactPhone' ~ '^[+][1-9][0-9]{6,14}$' ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1))`;
+const phoneMappingJoin = `LEFT JOIN whatsapp_auth_state phone_mapping ON phone_mapping.channel_account_id=c.channel_account_id
+  AND phone_mapping.key_type='lid-mapping' AND phone_mapping.key_id=substring(c.external_id FROM '^([0-9]+)@lid$') || '_reverse'`;
+const phoneMappingFields = 'phone_mapping.key_id AS phone_mapping_key,phone_mapping.encrypted_value AS phone_mapping_value';
+
+function withContactPhone<T extends { contact_phone: string | null; channel_account_id: string; phone_mapping_key: string | null; phone_mapping_value: string | null }>(
+  { phone_mapping_key, phone_mapping_value, ...row }: T,
+) {
+  return { ...row, contact_phone: row.contact_phone ?? phoneFromStoredLid(row.channel_account_id, phone_mapping_key, phone_mapping_value) };
+}
+function validLeadDay(day: unknown): day is string {
+  if (typeof day !== 'string' || !/^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$/.test(day)) return false;
+  const date = new Date(day);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
 // Match an owned number or the same direct WhatsApp message captured on two company lines.
 const internalConversation = `(c.kind='individual' AND account.connection_type='whatsapp_web' AND (
   EXISTS (SELECT 1 FROM channel_accounts own WHERE own.organization_id=c.organization_id
@@ -220,6 +237,7 @@ export function registerAuth(
       !/^\d+$/.test(offset as string) || Number(offset) > 100000) return reply.code(400).send({ error: 'Filtros inválidos' });
     const result = await pool.query(`SELECT c.id,c.channel_account_id,c.contact_id,c.kind,c.status,c.lead_stage,c.last_message_at,c.assigned_user_id,
       COALESCE(contact.display_name, c.external_id) AS contact_name, ${contactPhone} AS contact_phone,
+      ${phoneMappingFields},
       account.display_name AS channel_name, account.phone_number AS channel_phone, operator.display_name AS operator_name,
       (account.connection_type='whatsapp_web' AND account.connection_status<>'connected') AS channel_disconnected,
       (pending_reply.since IS NOT NULL) AS needs_reply,
@@ -227,6 +245,7 @@ export function registerAuth(
       FROM conversations c
       JOIN channel_accounts account ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
+      ${phoneMappingJoin}
       LEFT JOIN users operator ON operator.id=c.assigned_user_id AND operator.organization_id=c.organization_id
       LEFT JOIN LATERAL (SELECT body,message_type,direction FROM messages m WHERE m.conversation_id=c.id AND m.organization_id=c.organization_id ORDER BY m.occurred_at DESC,m.id DESC LIMIT 1) last ON true
       LEFT JOIN LATERAL (
@@ -250,15 +269,11 @@ export function registerAuth(
       ORDER BY CASE WHEN $11='unanswered' THEN pending_reply.since END DESC NULLS LAST,
         c.last_message_at DESC NULLS LAST,c.id DESC LIMIT $6 OFFSET $7`,
     [request.principal!.organization_id, (search as string).trim(), channel, status, operator, Number(limit) + 1, Number(offset), stage, scope, unanswered, order]);
-    return { conversations: result.rows.slice(0, Number(limit)), hasMore: result.rows.length > Number(limit) };
+    return { conversations: result.rows.slice(0, Number(limit)).map(withContactPhone), hasMore: result.rows.length > Number(limit) };
   });
   app.get('/api/leads/daily', { preHandler: requireOperator }, async (request, reply) => {
     const { day } = request.query as { day?: unknown };
-    if (typeof day !== 'string' || !/^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$/.test(day)) {
-      return reply.code(400).send({ error: 'Fecha inválida' });
-    }
-    const date = new Date(day);
-    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) {
+    if (!validLeadDay(day)) {
       return reply.code(400).send({ error: 'Fecha inválida' });
     }
     const { rows: [totals] } = await pool.query(`WITH period AS (
@@ -284,6 +299,28 @@ export function registerAuth(
       count(*) FILTER (WHERE new_value='lost')::int AS lost FROM latest_stage`, [request.principal!.organization_id, day]);
     reply.header('Cache-Control', 'no-store');
     return totals;
+  });
+  app.get('/api/leads/daily/contacts', { preHandler: requireOperator }, async (request, reply) => {
+    const { day, offset = '0' } = request.query as Record<string, unknown>;
+    if (!validLeadDay(day) || typeof offset !== 'string' || !/^\d+$/.test(offset) || Number(offset) > 100000) {
+      return reply.code(400).send({ error: 'Filtros inválidos' });
+    }
+    const result = await pool.query(`WITH period AS (
+      SELECT $2::date::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' AS starts_at,
+        ($2::date+1)::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires' AS ends_at
+    )
+    SELECT c.id,c.channel_account_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
+      ${contactPhone} AS contact_phone,${phoneMappingFields},first_message.occurred_at AS first_message_at,c.lead_stage
+    FROM conversations c JOIN channel_accounts account ON account.id=c.channel_account_id AND account.organization_id=c.organization_id
+    LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
+    ${phoneMappingJoin}
+    CROSS JOIN period p
+    JOIN LATERAL (SELECT m.occurred_at FROM messages m WHERE m.conversation_id=c.id AND m.organization_id=c.organization_id
+      AND m.direction='incoming' ORDER BY m.occurred_at,m.id LIMIT 1) first_message
+      ON first_message.occurred_at>=p.starts_at AND first_message.occurred_at<p.ends_at
+    WHERE c.organization_id=$1 AND c.kind='individual' AND account.connection_type='whatsapp_web' AND NOT ${internalConversation}
+    ORDER BY first_message.occurred_at,c.id LIMIT 51 OFFSET $3`, [request.principal!.organization_id, day, Number(offset)]);
+    return { contacts: result.rows.slice(0, 50).map(withContactPhone), hasMore: result.rows.length > 50 };
   });
   app.get('/api/inbox/arrivals', { preHandler: requireOperator }, async (request) => {
     const { rows: [latest] } = await pool.query<{ cursor: string }>(`
@@ -391,10 +428,11 @@ export function registerAuth(
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!uuid.test(id) || typeof before !== 'string' || (before !== '' && !uuid.test(before))) return reply.code(400).send({ error: 'Solicitud inválida' });
     const org = request.principal!.organization_id;
-    const conversation = await pool.query(`SELECT c.id,c.kind,c.status,c.lead_stage,c.assigned_user_id,${contactPhone} AS contact_phone,c.external_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
+    const conversation = await pool.query(`SELECT c.id,c.channel_account_id,c.kind,c.status,c.lead_stage,c.assigned_user_id,${contactPhone} AS contact_phone,${phoneMappingFields},c.external_id,COALESCE(contact.display_name,c.external_id) AS contact_name,
       a.display_name AS channel_name,a.phone_number AS channel_phone,a.connection_type
       FROM conversations c JOIN channel_accounts a ON a.id=c.channel_account_id AND a.organization_id=c.organization_id
       LEFT JOIN contacts contact ON contact.id=c.contact_id AND contact.organization_id=c.organization_id
+      ${phoneMappingJoin}
       WHERE c.id=$1 AND c.organization_id=$2`, [id, org]);
     if (!conversation.rowCount) return reply.code(404).send({ error: 'Conversación no encontrada' });
     const messages = await pool.query(`SELECT id,direction,message_type,body,occurred_at,sender_external_id,delivery_status,send_state,
@@ -403,7 +441,7 @@ export function registerAuth(
         (SELECT anchor.occurred_at,anchor.id FROM messages anchor WHERE anchor.id::text=$3 AND anchor.conversation_id=$1 AND anchor.organization_id=$2))
       ORDER BY occurred_at DESC,id DESC LIMIT 51`, [id, org, before]);
     reply.header('Cache-Control', 'no-store');
-    return { current_user_id: request.principal!.id, conversation: conversation.rows[0], messages: messages.rows.slice(0, 50).reverse(), hasMore: messages.rows.length > 50 };
+    return { current_user_id: request.principal!.id, conversation: withContactPhone(conversation.rows[0]), messages: messages.rows.slice(0, 50).reverse(), hasMore: messages.rows.length > 50 };
   });
   app.post('/api/conversations/:id/messages', { preHandler: requireOperator }, async (request, reply) => {
     const id = (request.params as { id: string }).id;

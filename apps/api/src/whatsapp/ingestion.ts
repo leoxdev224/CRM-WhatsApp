@@ -84,6 +84,9 @@ export class WhatsAppIngestion {
       if (message.image) await client.query(`UPDATE messages SET metadata=metadata || $3::jsonb
         WHERE channel_account_id=$1 AND provider_message_id=$2 AND message_type='image' AND NOT (metadata ? 'image')`,
       [channel, message.externalId, JSON.stringify({ image: message.image })]);
+      if (message.contactPhone) await client.query(`UPDATE messages SET metadata=metadata || $3::jsonb
+        WHERE channel_account_id=$1 AND provider_message_id=$2 AND NOT (metadata ? 'contactPhone')`,
+      [channel, message.externalId, JSON.stringify({ contactPhone: message.contactPhone })]);
       return;
     }
     const existing = await client.query<{ id: string }>('SELECT id FROM conversations WHERE channel_account_id=$1 AND external_id=$2', [channel, message.chatId]);
@@ -106,7 +109,8 @@ export class WhatsAppIngestion {
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT status FROM whatsapp_pending_statuses WHERE channel_account_id=$2 AND provider_message_id=$4),$10::jsonb)
       ON CONFLICT (organization_id,channel_account_id,provider_message_id) DO NOTHING`,
     [org, channel, conversation, message.externalId, message.direction, message.messageType, message.body, message.occurredAt,
-      message.senderId, JSON.stringify(message.image ? { image: message.image } : {})]);
+      message.senderId, JSON.stringify({ ...(message.image ? { image: message.image } : {}),
+        ...(message.contactPhone ? { contactPhone: message.contactPhone } : {}) })]);
     await client.query('DELETE FROM whatsapp_pending_statuses WHERE channel_account_id=$1 AND provider_message_id=$2', [channel, message.externalId]);
     await client.query('UPDATE conversations SET last_message_at=GREATEST(COALESCE(last_message_at,$2),$2) WHERE id=$1', [conversation, message.occurredAt]);
   }
