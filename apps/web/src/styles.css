@@ -634,6 +634,15 @@ h1, h2, h3 { font-family: inherit; }
 .lead-metrics div { padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-2); }
 .lead-metrics dt, .lead-report section p { color: var(--muted); }
 .lead-metrics dd { margin: 4px 0 0; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.lead-report-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.lead-report-tabs [aria-pressed='true'] { border-color: var(--brand); color: var(--brand-ink); background: var(--selection); }
+.demo-leads-report h2 { margin-top: 0; }
+.demo-leads-table-wrap { overflow-x: auto; }
+.demo-leads-table { border-collapse: collapse; width: 100%; min-width: 460px; text-align: left; font-variant-numeric: tabular-nums; }
+.demo-leads-table caption { text-align: left; color: var(--muted); margin: 12px 0; }
+.demo-leads-table :is(th,td) { padding: 10px 8px; border-bottom: 1px solid var(--border); }
+.demo-leads-table th { color: var(--muted); font-size: 12px; }
+.demo-leads-table :is(th,td):last-child { text-align: right; }
 .unassigned-chip { padding: 1px 6px; border: 0; }
 .conversation-avatar[data-avatar] { background: var(--avatar-color); color: white; }
 [data-avatar='0'] { --avatar-color: #3D5975; }

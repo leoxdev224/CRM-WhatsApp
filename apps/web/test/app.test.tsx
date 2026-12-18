@@ -5,6 +5,7 @@ import { App, Workspace } from '../src/App.js';
 import { Channels, ChannelList } from '../src/Channels.js';
 import { CreateOperatorForm } from '../src/Platform.js';
 import { ConversationList } from '../src/Inbox.js';
+import { DemoLeadsReport } from '../src/DailyLeads.js';
 import { MessageList } from '../src/Chat.js';
 import { QuickReplies } from '../src/QuickReplies.js';
 import { insertQuickReply, matchQuickReplies, quickReplyRange } from '../src/quick-replies.js';
@@ -55,6 +56,14 @@ test('la bandeja muestra datos de una conversación y su último mensaje', () =>
   for (const text of ['Lucía', 'Ventas', 'Hola', 'Lead entrante', 'Desconectado', 'Sin responder']) assert.match(html, new RegExp(text));
   assert.doesNotMatch(html, /Abierta|Sin asignar/);
   assert.match(renderToStaticMarkup(<ConversationList conversations={[]} />), /No hay conversaciones/);
+});
+
+test('la demostración identifica sus 17 registros y 7 conversiones como simulados', () => {
+  const html = renderToStaticMarkup(<DemoLeadsReport />);
+  assert.match(html, /Datos ficticios/);
+  assert.match(html, /Cargas simuladas/);
+  assert.equal(html.match(/<tbody><tr>|<\/tr><tr>/g)?.length, 17);
+  assert.equal(html.match(/>Convertido<\/span>/g)?.length, 7);
 });
 
 test('canales muestra cada línea una vez con su estado y opciones avanzadas', () => {
