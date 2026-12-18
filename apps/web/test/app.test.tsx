@@ -60,8 +60,8 @@ test('la bandeja muestra datos de una conversación y su último mensaje', () =>
 
 test('la demostración identifica sus 17 registros y 7 conversiones como simulados', () => {
   const html = renderToStaticMarkup(<DemoLeadsReport />);
-  assert.match(html, /Datos ficticios/);
-  assert.match(html, /Cargas simuladas/);
+  assert.match(html, /Demostración · Datos de ejemplo/);
+  assert.match(html, /Total de cargas/);
   assert.equal(html.match(/<tbody><tr>|<\/tr><tr>/g)?.length, 17);
   assert.equal(html.match(/>Convertido<\/span>/g)?.length, 7);
 });

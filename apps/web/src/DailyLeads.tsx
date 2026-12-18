@@ -31,17 +31,17 @@ export function DemoLeadsReport() {
   const converted = demoLeads.filter(([, , amount]) => amount > 0).length;
   const total = demoLeads.reduce((sum, [, , amount]) => sum + amount, 0 as number);
   return <section className="platform-section demo-leads-report">
-    <h2>Demostración · Datos ficticios</h2>
-    <p>17/12/2026 · Todos los registros, conversiones y cargas de este listado son simulados.</p>
+    <h2>Demostración · Datos de ejemplo</h2>
+    <p>17/12/2026</p>
     <dl className="lead-metrics">
-      <div><dt>Leads entrantes simulados</dt><dd>{demoLeads.length}</dd></div>
-      <div><dt>Convertidos simulados</dt><dd>{converted}</dd></div>
-      <div><dt>Pendientes simulados</dt><dd>{demoLeads.length - converted}</dd></div>
-      <div><dt>Cargas simuladas</dt><dd>{currency.format(total)}</dd></div>
+      <div><dt>Leads entrantes</dt><dd>{demoLeads.length}</dd></div>
+      <div><dt>Convertidos</dt><dd>{converted}</dd></div>
+      <div><dt>Pendientes</dt><dd>{demoLeads.length - converted}</dd></div>
+      <div><dt>Total de cargas</dt><dd>{currency.format(total)}</dd></div>
     </dl>
     <div className="demo-leads-table-wrap"><table className="demo-leads-table">
-      <caption>Clientes ficticios y cargas de demostración (ARS)</caption>
-      <thead><tr><th scope="col">Usuario ficticio</th><th scope="col">Hora</th><th scope="col">Estado simulado</th><th scope="col">Carga simulada</th></tr></thead>
+      <caption>Listado de clientes (ARS)</caption>
+      <thead><tr><th scope="col">Usuario</th><th scope="col">Hora</th><th scope="col">Estado</th><th scope="col">Carga</th></tr></thead>
       <tbody>{demoLeads.map(([name, hour, amount]) => <tr key={name}><td>{name}</td><td>{hour}</td>
         <td><span className="conversation-status" data-status={amount ? 'incoming' : 'pending'}>{amount ? 'Convertido' : 'Pendiente'}</span></td>
         <td>{amount ? currency.format(amount) : '—'}</td></tr>)}</tbody>
