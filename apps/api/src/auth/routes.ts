@@ -6,6 +6,7 @@ import { registerPlatformRoutes } from './platform.js';
 import { registerBranding } from './branding.js';
 import { registerQuickReplyRoutes } from './quick-replies.js';
 import { registerDiffusion } from './diffusions.js';
+import { registerCampaignRoutes } from '../crm/campaigns.js';
 import QRCode from 'qrcode';
 import type { WhatsAppManager } from '../whatsapp/manager.js';
 import { StoredSessionRequired } from '../whatsapp/manager.js';
@@ -113,6 +114,10 @@ export function registerAuth(
     'PATCH /api/conversations/:id': 'conversation.update', 'POST /api/conversations/:id/notes': 'note.create',
     'POST /api/conversations/:id/hide': 'conversation.hide',
     'POST /api/diffusion/messages': 'diffusion.message.create', 'DELETE /api/diffusion/messages/:id': 'diffusion.message.delete',
+    'POST /api/campaigns': 'campaign.create', 'PATCH /api/campaigns/:id': 'campaign.update',
+    'DELETE /api/campaigns/:id': 'campaign.delete', 'POST /api/campaigns/:id/launch': 'campaign.launch',
+    'POST /api/campaigns/:id/pause': 'campaign.pause', 'POST /api/campaigns/:id/resume': 'campaign.resume',
+    'POST /api/campaigns/:id/cancel': 'campaign.cancel',
     'PUT /api/diffusion': 'diffusion.configure', 'POST /api/diffusion/start': 'diffusion.start', 'POST /api/diffusion/pause': 'diffusion.pause',
     'POST /api/conversations/:id/messages': 'message.send', 'GET /api/audit': 'audit.read',
   };
@@ -206,6 +211,7 @@ export function registerAuth(
   registerPlatformRoutes(app, pool, requirePlatformAdmin);
   registerQuickReplyRoutes(app, pool, requireOperator, requirePlatformAdmin);
   registerDiffusion(app, pool, requireOperator);
+  registerCampaignRoutes(app, pool, requireOperator, whatsapp);
   registerBranding(app, pool, requireOperator, requirePlatformAdmin);
   app.get('/api/auth/me', { preHandler: authenticate }, async (request) => ({ user: request.principal }));
   app.post('/api/auth/logout', { preHandler: authenticate }, async (request, reply) => {

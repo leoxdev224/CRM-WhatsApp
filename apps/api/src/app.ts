@@ -4,8 +4,9 @@ import { registerAuth } from './auth/routes.js';
 import { WhatsAppManager } from './whatsapp/manager.js';
 import { WhatsAppIngestion } from './whatsapp/ingestion.js';
 import { ChannelDiffusions } from './whatsapp/diffusions.js';
+import { CampaignWorker } from './crm/campaign-worker.js';
 
-export function buildApp(pool: Pool) {
+export function buildApp(pool: Pool, runCampaigns = false) {
   const app = Fastify({ logger: true, logController: new Fastify.LogController({ disableRequestLogging: true }) });
 
   pool.on('error', () => {
@@ -29,11 +30,13 @@ export function buildApp(pool: Pool) {
   const ingestion = new WhatsAppIngestion(pool, reportError);
   const whatsapp = new WhatsAppManager(pool, ingestion, reportError);
   const diffusion = new ChannelDiffusions(pool, whatsapp, reportError);
+  const campaigns = runCampaigns ? new CampaignWorker(pool, whatsapp, reportError) : null;
   registerAuth(app, pool, whatsapp);
   app.addHook('onReady', async () => {
     await whatsapp.synchronizeOnStartup().catch(() => reportError('whatsapp_startup_state_sync_failed'));
     ingestion.start();
     diffusion.start();
+    campaigns?.start();
   });
 
   app.get('/api/ready', async (request, reply) => {
@@ -47,6 +50,6 @@ export function buildApp(pool: Pool) {
     }
   });
 
-  app.addHook('onClose', async () => { await diffusion.stop(); await whatsapp.close(); await ingestion.stop(); await pool.end(); });
+  app.addHook('onClose', async () => { await campaigns?.stop(); await diffusion.stop(); await whatsapp.close(); await ingestion.stop(); await pool.end(); });
   return app;
 }

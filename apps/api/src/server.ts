@@ -6,7 +6,7 @@ const pool = new pg.Pool({
   query_timeout: 3000,
   max: 5,
 });
-const app = buildApp(pool);
+const app = buildApp(pool, true);
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {

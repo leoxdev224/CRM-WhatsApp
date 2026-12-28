@@ -10,6 +10,7 @@ import { BrandEditor, BrandMark } from './Branding.js';
 import { brandStyle, defaultBrand, getBrand } from './brand.js';
 import { Icon } from './Icon.js';
 import { Diffusion } from './Diffusion.js';
+import { Campaigns } from './Campaigns.js';
 import { DailyLeads } from './DailyLeads.js';
 import { initials } from './chat-display.js';
 
@@ -112,11 +113,12 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
         <header className="inbox-header"><h1>Ajustes</h1><p>Personalizá la identidad visual de tu empresa.</p></header>
         <BrandEditor token={token} path={operatorBrandPath} onSave={setBrand} />
       </div></div>}
-      {(view === 'contacts' || view === 'campaigns') && <div className="platform-workspace"><div className="platform">
-        <header className="inbox-header"><h1>{view === 'contacts' ? 'Contactos' : 'Campañas'}</h1></header>
+      {!isMaster && view === 'campaigns' && <Campaigns token={token} />}
+      {view === 'contacts' && <div className="platform-workspace"><div className="platform">
+        <header className="inbox-header"><h1>Contactos</h1></header>
         <section className="platform-section pending-feature">
-          <span className="channel-icon"><Icon name={view === 'contacts' ? 'contacts' : 'campaigns'} /></span>
-          <h2>{view === 'contacts' ? 'Agenda de la empresa' : 'Campañas de la empresa'}</h2>
+          <span className="channel-icon"><Icon name="contacts" /></span>
+          <h2>Agenda de la empresa</h2>
           <p>Disponible cuando se integre el módulo.</p>
         </section>
       </div></div>}
