@@ -11,9 +11,11 @@ const paths = {
   plus: 'M12 5v14M5 12h14',
   send: 'm22 2-7 20-4-9-9-4zm0 0L11 13',
   trash: 'M4 7h16m-10 4v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3',
+  copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
   check: 'm5 12 4 4L19 6',
   close: 'm6 6 12 12M18 6 6 18',
   back: 'M20 12H4m7-7-7 7 7 7',
+  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0',
 };
 export function Icon({ name }: { name: keyof typeof paths }) {
   return <svg viewBox="0 0 24 24" className="ui-icon" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;

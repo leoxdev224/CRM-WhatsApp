@@ -24,6 +24,15 @@ function decrypt(value: string, aad: string): unknown {
   return JSON.parse(Buffer.concat([decipher.update(Buffer.from(parts[2]!, 'base64')), decipher.final()]).toString('utf8'), BufferJSON.reviver);
 }
 
+// The reverse mapping is stored by Baileys under "<lid>_reverse".
+export function phoneFromStoredLid(channelId: string, keyId: string | null, encrypted: string | null): string | null {
+  if (!keyId || !encrypted || !/^\d+_reverse$/.test(keyId)) return null;
+  try {
+    const value = decrypt(encrypted, JSON.stringify([channelId, 'lid-mapping', keyId]));
+    return typeof value === 'string' && /^[1-9][0-9]{6,14}$/.test(value) ? '+' + value : null;
+  } catch { return null; }
+}
+
 export async function createAuthStore(pool: Pool, channel: string): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> {
   getKey();
   async function read(type: string, id: string): Promise<unknown> {

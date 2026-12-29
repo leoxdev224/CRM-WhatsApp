@@ -6,7 +6,8 @@ import type { TestContext } from 'node:test';
 import type makeWASocket from '@whiskeysockets/baileys';
 import { DisconnectReason } from '@whiskeysockets/baileys';
 import type { Pool } from 'pg';
-import { WhatsAppManager } from '../src/whatsapp/manager.js';
+import { StoredSessionRequired, WhatsAppManager } from '../src/whatsapp/manager.js';
+import { createAuthStore } from '../src/whatsapp/store.js';
 import { encryptProxy, parseProxyUrl } from '../src/whatsapp/proxy.js';
 
 const channel = '33333333-3333-4333-8333-333333333333';
@@ -20,10 +21,13 @@ function setup(t: TestContext, { linked = false, proxy = true, tested = true, un
   const encrypted = proxy ? encryptProxy(parseProxyUrl('socks5://usuario:clave@gw.dataimpulse.com:10001')!, channel) : null;
   const checks: string[] = [];
   let ip = '203.0.113.10';
+  let savedCredentials: unknown;
   const query = async (sql: string, params: unknown[] = []) => {
     queries.push({ sql, params });
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: true }] };
     if (sql.includes('SELECT proxy_encrypted')) return { rows: [{ proxy_encrypted: encrypted, proxy_exit_ip: '203.0.113.10', proxy_checked_at: tested ? new Date() : null }] };
+    if (sql.includes('SELECT encrypted_value')) return { rows: savedCredentials ? [{ encrypted_value: savedCredentials }] : [] };
+    if (sql.includes('INSERT INTO whatsapp_auth_state') && params[1] === 'credentials') savedCredentials = params[3];
     return { rows: [], rowCount: 1 };
   };
   const client = { query, on() {}, release() {} };
@@ -46,7 +50,12 @@ function setup(t: TestContext, { linked = false, proxy = true, tested = true, un
     },
   });
   t.after(() => manager.close());
-  return { manager, queries, events, checks, errors, setIp(value: string) { ip = value; } };
+  async function saveLinkedSession() {
+    const auth = await createAuthStore(pool, channel);
+    auth.state.creds.me = { id: '5491100000000@s.whatsapp.net' };
+    await auth.saveCreds();
+  }
+  return { manager, queries, events, checks, errors, saveLinkedSession, setIp(value: string) { ip = value; } };
 }
 
 test('el QR vence a los tres minutos aunque se haya renovado y permite otro intento', async (t) => {
@@ -92,6 +101,44 @@ test('revocación de WhatsApp pide QR y cancela los reintentos', async (t) => {
   assert.equal(manager.get(channel).nextRetryAt, null);
   assert.ok(queries.some(({ sql }) => sql.includes('needs_new_qr=true')));
   assert.ok(queries.some(({ params }) => params[1] === 'session_revoked' && params[2] === 401));
+  assert.ok(queries.some(({ sql }) => sql.startsWith('DELETE FROM whatsapp_auth_state')));
+});
+
+test('el error 500 conserva las credenciales y permite un reintento sin QR', async (t) => {
+  const { manager, events, queries, saveLinkedSession } = setup(t);
+  await saveLinkedSession();
+  await manager.start(channel, true);
+  const close = { connection: 'close', lastDisconnect: { error: { output: { statusCode: 500 } } } };
+  events[0]!.emit('connection.update', close);
+  await settle();
+  assert.equal(manager.get(channel).state, 'disconnected');
+  assert.equal(manager.get(channel).nextRetryAt, Date.now() + 5000);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(events.length, 2);
+  events[1]!.emit('connection.update', close);
+  await settle();
+  assert.equal(manager.get(channel).nextRetryAt, null);
+  assert.ok(queries.some(({ params }) => params[1] === 'disconnect_500'));
+  assert.ok(!queries.some(({ sql }) => sql.startsWith('DELETE FROM whatsapp_auth_state')));
+});
+
+test('reconectar sin credenciales no abre un socket ni genera QR', async (t) => {
+  const { manager, events } = setup(t);
+  await assert.rejects(manager.start(channel, true), StoredSessionRequired);
+  assert.equal(events.length, 0);
+  assert.equal(manager.get(channel).state, 'needs_new_qr');
+});
+
+test('si WhatsApp pide un QR durante la reconexión se pasa a la vinculación manual', async (t) => {
+  const { manager, events, saveLinkedSession } = setup(t);
+  await saveLinkedSession();
+  await manager.start(channel, true);
+  events[0]!.emit('connection.update', { qr: 'nuevo-qr' });
+  await settle();
+  assert.equal(manager.get(channel).state, 'needs_new_qr');
+  assert.equal(manager.get(channel).qr, null);
+  assert.equal(manager.get(channel).nextRetryAt, null);
 });
 
 test('un cambio de IP queda registrado sin interrumpir un socket conectado', async (t) => {
@@ -112,7 +159,7 @@ test('un proxy ausente o nunca probado no puede armar el socket ni generar QR', 
   for (const options of [{ proxy: false }, { tested: false }]) {
     await t.test(options.proxy === false ? 'sin proxy' : 'proxy sin prueba', async (subtest) => {
       const { manager, events, checks } = setup(subtest, options);
-      await assert.rejects(manager.start(channel), /proxy sticky probado/);
+      await assert.rejects(manager.start(channel), /proxy SOCKS5 probado/);
       assert.equal(events.length, 0);
       assert.equal(checks.length, 0);
       assert.equal(manager.get(channel).qr, null);

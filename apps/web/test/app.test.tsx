@@ -5,7 +5,9 @@ import { App, Workspace } from '../src/App.js';
 import { Channels, ChannelList } from '../src/Channels.js';
 import { CreateOperatorForm } from '../src/Platform.js';
 import { ConversationList } from '../src/Inbox.js';
+import { DemoLeadsReport } from '../src/DailyLeads.js';
 import { MessageList } from '../src/Chat.js';
+import { ConversationDetails } from '../src/ConversationDetails.js';
 import { QuickReplies } from '../src/QuickReplies.js';
 import { insertQuickReply, matchQuickReplies, quickReplyRange } from '../src/quick-replies.js';
 
@@ -47,26 +49,59 @@ test('el historial distingue mensajes y deja claro un envío incierto', () => {
   assert.match(html, /Hola/); assert.match(html, /Buen día/); assert.match(html, /Sin confirmar/);
 });
 
+
+test('Detalles muestra datos disponibles, junto con la etapa editable y el formulario de notas', () => {
+  const props = {
+    token: 'prueba', id: '1', detailsId: 'details', onStageChange() {},
+    conversation: { lead_stage: 'converted' as const, contact_name: 'Lucía', contact_phone: '+5491100011111',
+      kind: 'individual', channel_name: 'Ventas', channel_phone: null },
+  };
+  const html = renderToStaticMarkup(<ConversationDetails {...props} channelConnected={true} operatorName="Ana"
+    messageCount={7} hasOlder={false} firstMessageAt="2026-01-01T12:00:00Z"
+    lastIncoming={{ text: 'Hola', at: '2026-01-01T12:00:00Z' }} needsReply />);
+  for (const label of ['Copiar número del cliente', 'Conectada', 'Responsable', 'Ana', 'Primer mensaje',
+    'Último del cliente', 'Hola', 'Sin responder', 'Nueva nota interna', 'Historial de cambios']) {
+    assert.ok(html.includes(label), label);
+  }
+  assert.match(html, /<select[^>]+data-stage="converted"/);
+  assert.match(html, /<textarea/);
+  const paginated = renderToStaticMarkup(<ConversationDetails {...props} channelConnected={false} messageCount={50} hasOlder
+    conversation={{ ...props.conversation, contact_phone: null }} />);
+  assert.match(paginated, /Sin número/);
+  assert.match(paginated, /Desconectada/);
+  assert.match(paginated, /Mensajes cargados/);
+  assert.doesNotMatch(paginated, /Primer mensaje|Copiar número del cliente|Responsable|Sin responder/);
+});
+
 test('la bandeja muestra datos de una conversación y su último mensaje', () => {
   const html = renderToStaticMarkup(<ConversationList conversations={[{
     id: '1', kind: 'individual', contact_name: 'Lucía', contact_phone: '+5491100011111', channel_name: 'Ventas', channel_phone: '+5491100022222',
-    status: 'open', operator_name: 'María', last_message: 'Hola', last_message_type: 'text', last_message_direction: 'incoming', last_message_at: '2026-01-01T12:00:00Z',
+    lead_stage: 'incoming', channel_disconnected: true, needs_reply: true, last_message: 'Hola', last_message_type: 'text', last_message_direction: 'incoming', last_message_at: '2026-01-01T12:00:00Z',
   }]} />);
-  for (const text of ['Lucía', 'Ventas', 'Hola', 'Abierta', 'María']) assert.match(html, new RegExp(text));
+  for (const text of ['Lucía', 'Ventas', 'Hola', 'Lead entrante', 'Desconectado', 'Sin responder']) assert.match(html, new RegExp(text));
+  assert.doesNotMatch(html, /Abierta|Sin asignar/);
   assert.match(renderToStaticMarkup(<ConversationList conversations={[]} />), /No hay conversaciones/);
+});
+
+test('la demostración identifica sus 17 registros y 7 conversiones como simulados', () => {
+  const html = renderToStaticMarkup(<DemoLeadsReport />);
+  assert.match(html, /Demostración · Datos de ejemplo/);
+  assert.match(html, /Total de cargas/);
+  assert.equal(html.match(/<tbody><tr>|<\/tr><tr>/g)?.length, 17);
+  assert.equal(html.match(/>Convertido<\/span>/g)?.length, 7);
 });
 
 test('canales muestra cada línea una vez con su estado y opciones avanzadas', () => {
   const html = renderToStaticMarkup(<ChannelList settings={{ token: 'prueba', refresh() {} }} onPair={() => {}} channels={[
     { id: '1', phone_number: '+5491100000001', display_name: 'Ventas', connection_status: 'connected', connection_type: 'whatsapp_web' },
     { id: '2', phone_number: '+5491100000002', display_name: 'Soporte', connection_status: 'disconnected', connection_type: 'whatsapp_web',
-      proxy_ready: true, proxy_exit_ip: '203.0.113.21', proxy_country_code: 'AR' },
+      can_resume: true, proxy_ready: true, proxy_exit_ip: '203.0.113.21', proxy_country_code: 'AR' },
     { id: '3', phone_number: '+5491100000003', display_name: 'Legado', connection_status: 'disconnected', connection_type: 'whatsapp_web' },
   ]} />);
   assert.equal(html.match(/Ventas/g)?.length, 1);
   assert.equal(html.match(/\+5491100000001/g)?.length, 1);
   assert.match(html, /Conectada/);
-  assert.match(html, /Reconectar/);
+  assert.match(html, /Reconectar sesión/);
   assert.match(html, /Desvinculá la línea para configurar un proxy probado/);
   assert.match(html, /<summary>Configuración avanzada<\/summary>/);
   assert.match(renderToStaticMarkup(<Channels token="prueba" />), /Cada línea se conecta por su propio proxy/);
@@ -81,6 +116,8 @@ test('Canales muestra la alerta de IP, QR vencido y nueva vinculación', () => {
   ]} />);
   assert.match(html, /QR vencido/);
   assert.match(html, /Necesita nuevo QR/);
+  assert.match(html, /Vincular por QR/);
+  assert.doesNotMatch(html, /Reconectar sesión/);
   assert.match(html, /203[.]0[.]113[.]10.*203[.]0[.]113[.]20/);
   assert.match(html, /2026-12-06T20:30:00Z/);
   assert.match(html, /Puerto sticky: 10001/);
