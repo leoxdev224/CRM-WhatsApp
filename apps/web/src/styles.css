@@ -723,6 +723,7 @@ h1, h2, h3 { font-family: inherit; }
 .campaign-detail { display: grid; gap: 12px; }
 .campaign-detail > button { justify-self: start; }
 .campaign-summary-heading, .campaign-actions, .campaign-recipients header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.campaign-actions [aria-pressed='true'] { border-color: var(--brand); color: var(--brand-ink); background: var(--selection); }
 .campaign-summary-heading h2 { overflow-wrap: anywhere; }
 .campaign-summary p { margin: 8px 0; font-size: .85rem; }
 .campaign-summary progress { width: 100%; height: 14px; accent-color: var(--green); }

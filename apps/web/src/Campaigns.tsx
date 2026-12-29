@@ -46,10 +46,12 @@ function CampaignWizard({ token, campaign, close, saved }: { token: string; camp
   const [step, setStep] = useState(0);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [csv, setCsv] = useState<string>();
+  const [inputMode, setInputMode] = useState<'file' | 'text'>('file');
   const [fileName, setFileName] = useState('');
   const fileRevision = useRef(0);
   const [confirmed, setConfirmed] = useState(false);
-  const [summary, setSummary] = useState<{ total: number; excluded: number }>();
+  const [previewResult, setSummary] = useState<{ source: string; total: number; excluded: number }>();
+  const summary = previewResult?.source === csv ? previewResult : undefined;
   const [previewError, setPreviewError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,10 +69,12 @@ function CampaignWizard({ token, campaign, close, saved }: { token: string; camp
   useEffect(() => {
     if (!csv) return;
     const controller = new AbortController();
-    void api<{ total: number; excluded: number }>(token, '/api/campaigns/audience-preview', { method: 'POST', body: { csv }, signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setSummary(result); })
-      .catch(failure => { if (!controller.signal.aborted) setPreviewError(failure.message); });
-    return () => controller.abort();
+    const timer = window.setTimeout(() => {
+      void api<{ total: number; excluded: number }>(token, '/api/campaigns/audience-preview', { method: 'POST', body: { csv }, signal: controller.signal })
+        .then(result => { if (!controller.signal.aborted) setSummary({ ...result, source: csv }); })
+        .catch(failure => { if (!controller.signal.aborted) setPreviewError(failure.message); });
+    }, 250);
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [token, csv]);
 
   async function readFile(file: File | undefined) {
@@ -87,7 +91,8 @@ function CampaignWizard({ token, campaign, close, saved }: { token: string; camp
   }
 
   const preview = draft.body.replaceAll('{nombre}', 'Ana');
-  const hasAudience = fileName ? Boolean(summary?.total && confirmed) : Boolean(campaign?.audience_size);
+  const hasNewAudience = Boolean(fileName || csv?.trim());
+  const hasAudience = hasNewAudience ? Boolean(summary?.total && confirmed) : Boolean(campaign?.audience_size);
   async function advance(event: FormEvent) {
     event.preventDefault();
     setError('');
@@ -99,7 +104,7 @@ function CampaignWizard({ token, campaign, close, saved }: { token: string; camp
     setBusy(true);
     try {
       const result = await api<{ id: string } | undefined>(token, campaign ? `/api/campaigns/${campaign.id}` : '/api/campaigns', {
-        method: campaign ? 'PATCH' : 'POST', body: { ...draft, ...(fileName ? { csv, confirmed } : {}),
+        method: campaign ? 'PATCH' : 'POST', body: { ...draft, ...(hasNewAudience ? { csv, confirmed } : {}),
           scheduledAt: draft.scheduledAt ? `${draft.scheduledAt}:00-03:00` : null },
       });
       saved(campaign?.id ?? result!.id);
@@ -120,14 +125,25 @@ function CampaignWizard({ token, campaign, close, saved }: { token: string; camp
         {!channels.some(line => line.connection_status === 'connected') && <p className="details-hint">Conectá una línea en Canales para lanzar una campaña.</p>}
       </>}
       {step === 1 && <>
-        <label>Base de destinatarios<input type="file" accept=".csv,text/csv" onChange={event => void readFile(event.target.files?.[0])} /></label>
-        <p className="details-hint">Usá un CSV con columnas <strong>teléfono</strong>, <strong>consentimiento</strong> (sí) y <strong>nombre</strong> (opcional).
-          Escribí el teléfono con + y código de país. Hasta 2.000 filas.</p>
-        <a className="channel-secondary" href="data:text/csv;charset=utf-8,nombre%2Ctelefono%2Cconsentimiento%0A" download="plantilla-campana.csv">Descargar plantilla CSV</a>
+        <div className="campaign-actions" aria-label="Fuente de destinatarios">
+          <button type="button" className="channel-secondary" aria-pressed={inputMode === 'file'} onClick={() => {
+            if (inputMode !== 'file') { setInputMode('file'); void readFile(undefined); }
+          }}>Subir CSV</button>
+          <button type="button" className="channel-secondary" aria-pressed={inputMode === 'text'} onClick={() => {
+            if (inputMode !== 'text') { setInputMode('text'); void readFile(undefined); }
+          }}>Pegar lista</button>
+        </div>
+        {inputMode === 'file' ? <>
+          <label>Base de destinatarios<input type="file" accept=".csv,text/csv" onChange={event => void readFile(event.target.files?.[0])} /></label>
+          <p className="details-hint">El CSV requiere la columna <strong>Teléfono</strong>. Podés incluir <strong>Nombre</strong> o <strong>Usuario</strong>.</p>
+          <a className="channel-secondary" href="data:text/csv;charset=utf-8,nombre%2Ctelefono%0A" download="plantilla-campana.csv">Descargar plantilla CSV</a>
+        </> : <label>Números de teléfono<textarea rows={6} maxLength={200000} placeholder="Un número por línea, con código de país" value={csv ?? ''}
+          onChange={event => { setCsv(event.target.value); setSummary(undefined); setConfirmed(false); setPreviewError(''); }} /></label>}
+        <p className="details-hint">Usá el código de país. Los números argentinos que empiezan con 54 pueden pegarse sin +. Hasta 2.000 filas.</p>
         {summary && <p role="status" className="campaign-audience">{summary.total} habilitados · {summary.excluded} excluidos</p>}
-        {!fileName && campaign && <p role="status">{campaign.audience_size} destinatarios guardados.</p>}
-        {fileName && !summary && !previewError && <p role="status">Revisando destinatarios…</p>}
-        {fileName && <label className="campaign-checkbox"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+        {!hasNewAudience && campaign && <p role="status">{campaign.audience_size} destinatarios guardados.</p>}
+        {hasNewAudience && !summary && !previewError && <p role="status">Revisando destinatarios…</p>}
+        {hasNewAudience && <label className="campaign-checkbox"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
           Confirmo que los destinatarios habilitados aceptaron recibir campañas por WhatsApp.</label>}
         {previewError && <p role="alert" className="channel-error">{previewError}</p>}
       </>}

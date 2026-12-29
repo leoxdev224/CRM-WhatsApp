@@ -12,7 +12,7 @@ const org = (request: FastifyRequest) => request.principal!.organization_id as s
 const notFound = { error: 'Campaña no encontrada' };
 const invalid = { error: 'Revisá el nombre, el mensaje, la audiencia, la programación y los límites.' };
 const unavailable = { error: 'Seleccioná una línea de WhatsApp conectada de tu empresa.' };
-const invalidAudience = { error: 'Subí un CSV con las columnas teléfono y consentimiento y confirmá el permiso de los destinatarios.' };
+const invalidAudience = { error: 'Subí un CSV con una columna Teléfono o pegá un número por línea. Máximo 2.000 filas.' };
 const recipientsStates = ['pending', 'sending', 'sent', 'failed', 'skipped', 'unknown'];
 
 type Draft = {

@@ -29,22 +29,33 @@ function parseCsv(input: string): string[][] {
 
 
 export type CsvContact = { name: string; phone: string };
+function normalizedPhone(value: string) {
+  const phone = value.replace(/[ ()-]/g, '');
+  // Los CSV de Central exportan números argentinos internacionales sin el signo +.
+  const international = /^54(?:9)?[0-9]{10}$/.test(phone) ? '+' + phone : phone;
+  return /^\+[1-9][0-9]{6,14}$/.test(international) ? international : null;
+}
+
 export function parseCampaignCsv(input: unknown) {
   if (typeof input !== 'string' || input.length > 200_000) return null;
-  const [header, ...rows] = parseCsv(input);
-  if (!header || !rows.length || rows.length > 2000) return null;
+  const parsed = parseCsv(input);
+  const header = parsed[0];
+  if (!header) return null;
   const normalize = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
   const headings = header.map(normalize);
   const phoneIndex = headings.findIndex(value => ['telefono', 'celular', 'whatsapp', 'phone'].includes(value));
-  const nameIndex = headings.findIndex(value => value === 'nombre' || value === 'name');
+  const nameIndex = headings.findIndex(value => ['nombre', 'name', 'usuario'].includes(value));
   const consentIndex = headings.findIndex(value => ['consentimiento', 'opt_in', 'marketing_opt_in'].includes(value));
-  if (phoneIndex < 0 || consentIndex < 0) return null;
+  const isList = phoneIndex < 0 && parsed.every(row => row.length === 1);
+  if (phoneIndex < 0 && !isList) return null;
+  const rows = isList ? parsed : parsed.slice(1);
+  if (!rows.length || rows.length > 2000) return null;
   const contacts = new Map<string, CsvContact>();
   const excluded = new Set<string>();
   for (const row of rows) {
-    const phone = (row[phoneIndex] ?? '').replace(/[ ()-]/g, '');
-    if (!/^\+[1-9][0-9]{6,14}$/.test(phone)) continue;
-    if (!['si', 'true', '1'].includes(normalize(row[consentIndex] ?? ''))) {
+    const phone = normalizedPhone(row[isList ? 0 : phoneIndex] ?? '');
+    if (!phone) continue;
+    if (consentIndex >= 0 && !['si', 'true', '1'].includes(normalize(row[consentIndex] ?? ''))) {
       excluded.add(phone);
       continue;
     }

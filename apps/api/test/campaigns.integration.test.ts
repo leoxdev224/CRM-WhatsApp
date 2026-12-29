@@ -53,6 +53,12 @@ test('el CSV confirma consentimiento, respeta bajas y programa el envío espacia
   const route = '/api/campaigns';
   const preview = await app.inject({ method: 'POST', url: route + '/audience-preview', headers, payload: { csv } });
   assert.deepEqual(preview.json(), { total: 3, excluded: 3 });
+  const csvWithoutConsent = 'Usuario;Telefono;Estado\nana;5491100001001;Activa\nbaja;5491100001004;Activa\nsin teléfono;;Activa';
+  const pasted = '5491100001001\n+5491100001004\n5491100001001';
+  for (const input of [csvWithoutConsent, pasted]) {
+    const preview = await app.inject({ method: 'POST', url: route + '/audience-preview', headers, payload: { csv: input } });
+    assert.deepEqual(preview.json(), { total: 1, excluded: 2 });
+  }
   const { rows: [clock] } = await pool.query(`SELECT (((now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date + 1
     + time '12:00') AT TIME ZONE 'America/Argentina/Buenos_Aires') AS scheduled`);
   const scheduled = clock.scheduled as Date;
