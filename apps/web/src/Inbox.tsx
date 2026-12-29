@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon.js';
 import { Chat } from './Chat.js';
+import type { InboxLine } from './Chat.js';
 import { avatarTone, contactTitle, inboxTime, initials } from './chat-display.js';
 import { leadStages } from './leads.js';
 import type { LeadStage } from './leads.js';
@@ -8,6 +9,7 @@ import type { LeadStage } from './leads.js';
 type Conversation = {
   id: string; kind: string; contact_name: string; contact_phone: string | null;
   channel_name: string; channel_phone: string | null; lead_stage: LeadStage; channel_disconnected?: boolean; needs_reply?: boolean;
+  assigned_user_id?: string | null; operator_name?: string | null;
   last_message: string | null; last_message_type: string | null; last_message_direction: string | null; last_message_at: string | null;
 };
 type Option = { id: string; display_name: string; phone_number?: string | null };
@@ -36,7 +38,7 @@ export function ConversationList({ conversations, onSelect, selected, internal =
   })}</ul>;
 }
 
-export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDiffusion?: () => void }) {
+export function Inbox({ token, lines, onBackToDiffusion }: { token: string; lines?: InboxLine[]; onBackToDiffusion?: () => void }) {
   const internal = Boolean(onBackToDiffusion);
   const [search, setSearch] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -46,7 +48,7 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
   const [page, setPage] = useState(0);
   const [items, setItems] = useState<Conversation[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
-  const [options, setOptions] = useState<{ channels: Option[] } | null>(null);
+  const [options, setOptions] = useState<{ channels: Option[]; operators?: Option[] } | null>(null);
   const [error, setError] = useState('');
   const [optionsError, setOptionsError] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -75,7 +77,7 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
   useEffect(() => {
     const controller = new AbortController();
     void fetch('/api/inbox/options', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal })
-      .then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<{ channels: Option[] }>; })
+      .then((response) => { if (!response.ok) throw new Error(); return response.json() as Promise<{ channels: Option[]; operators?: Option[] }>; })
       .then((data) => { setOptions(data); setOptionsError(false); })
       .catch(() => { if (!controller.signal.aborted) setOptionsError(true); });
     return () => controller.abort();
@@ -138,7 +140,8 @@ export function Inbox({ token, onBackToDiffusion }: { token: string; onBackToDif
       </div>
       {(page > 0 || hasMore) && <nav className="inbox-pagination" aria-label="Páginas de conversaciones"><button type="button" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page + 1}</span><button type="button" disabled={!items || !hasMore} onClick={() => setPage((value) => value + 1)}>Siguiente</button></nav>}
     </section>
-    {selected ? <Chat key={selected} token={token} id={selected} onBack={() => setSelected(null)}
+    {selected ? <Chat key={selected} token={token} id={selected} lines={lines} operators={options?.operators}
+      inboxDetails={items?.find(item => item.id === selected)} onBack={() => setSelected(null)}
       onHidden={() => { setSelected(null); setPage(0); setRetry(value => value + 1); }}
       onReplySent={() => setRetry(value => value + 1)} onStageChange={internal ? undefined : () => setRetry(value => value + 1)} /> : <div className="inbox-placeholder">
       <div className="inbox-placeholder-content">

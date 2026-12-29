@@ -6,8 +6,10 @@ import type { FormEvent } from 'react';
 import { avatarTone, contactTitle, initials, messageDay, messageTime } from './chat-display.js';
 import type { LeadStage } from './leads.js';
 
+export type InboxLine = { id: string; connection_type: string; connection_status: string };
+
 type Message = { id: string; direction: string; message_type: string; body: string | null; occurred_at: string; sender_external_id: string | null; delivery_status: number | null; send_state: string | null; has_image?: boolean };
-type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; lead_stage: LeadStage; channel_name: string; channel_phone: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
+type ChatData = { conversation: { id: string; kind: string; contact_name: string; contact_phone: string | null; lead_stage: LeadStage; channel_name: string; channel_phone: string | null; channel_account_id: string; assigned_user_id: string | null; connection_type: string }; messages: Message[]; hasMore: boolean };
 const types: Record<string, string> = { image: 'Foto', video: 'Video', document: 'Documento', audio: 'Audio', sticker: 'Sticker', location: 'Ubicación', contact: 'Contacto', system: 'Mensaje del sistema' };
 const delivery: Record<number, string> = { 1: 'Pendiente', 2: 'Recibido por WhatsApp', 3: 'Entregado', 4: 'Leído', 5: 'Reproducido' };
 
@@ -69,7 +71,9 @@ export function MessageList({ messages, group = false, photos }: {
   })}</ol>;
 }
 
-export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }: {
+export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden, lines, operators, inboxDetails }: {
+  lines?: InboxLine[]; operators?: { id: string; display_name: string }[];
+  inboxDetails?: { assigned_user_id?: string | null; operator_name?: string | null; channel_disconnected?: boolean; needs_reply?: boolean };
   token: string; id: string; onBack: () => void; onStageChange?: () => void; onReplySent: () => void; onHidden: () => void;
 }) {
   const instanceId = useId();
@@ -89,7 +93,6 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }
   const [uncertain, setUncertain] = useState(false);
   const [retry, setRetry] = useState(0);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const followNewest = useRef(true);
   const path = `/api/conversations/${id}/messages`;
@@ -149,6 +152,22 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }
   for (const message of [...older, ...(data?.messages ?? [])]) merged.set(message.id, message);
   const messages = [...merged.values()].sort((a, b) => a.occurred_at.localeCompare(b.occurred_at) || a.id.localeCompare(b.id));
   const conversation = data?.conversation;
+  const hasMore = hasOlder ?? data?.hasMore ?? false;
+  const lastIncoming = messages.findLast(message => message.direction === 'incoming');
+  const line = lines?.find(line => line.id === conversation?.channel_account_id);
+  const listedConnection = inboxDetails?.channel_disconnected;
+  const channelConnected = conversation?.connection_type === 'whatsapp_web'
+    ? line ? line.connection_status === 'connected' : listedConnection === undefined ? undefined : !listedConnection
+    : undefined;
+  // If the selected chat leaves the filtered inbox, use the same qualifying message types as the inbox.
+  const lastReplyCandidate = messages.findLast(message => message.direction === 'incoming' ||
+    message.send_state === null || message.send_state === 'submitted' || (message.delivery_status ?? 0) >= 2);
+  const needsReply = inboxDetails?.needs_reply ?? Boolean(onStageChange && conversation?.kind === 'individual' &&
+    conversation.connection_type === 'whatsapp_web' && lastReplyCandidate?.direction === 'incoming');
+  const operatorName = conversation?.assigned_user_id
+    ? (inboxDetails?.assigned_user_id === conversation.assigned_user_id ? inboxDetails.operator_name : null)
+      ?? operators?.find(operator => operator.id === conversation.assigned_user_id)?.display_name
+    : undefined;
   const title = conversation ? contactTitle(conversation.contact_name, conversation.kind, conversation.contact_phone) : '';
   async function hide() {
     if (hiding || sending.current || !window.confirm(`¿Quitar el chat de ${title} de la Bandeja? Si llega otro mensaje, volverá a aparecer.`)) return;
@@ -169,7 +188,6 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }
         {conversation && <>
           <span className="conversation-avatar chat-avatar" data-avatar={avatarTone(title)} aria-hidden="true">{initials(title)}</span>
           <div className="chat-heading"><div className="chat-contact-name"><h2>{title}</h2>{conversation.contact_phone && conversation.contact_phone !== title && <span aria-label={`Número del cliente ${conversation.contact_phone}`}>{conversation.contact_phone}</span>}</div><p>vía <strong>{conversation.channel_name}</strong></p></div>
-          <div ref={setToolbar} className="chat-toolbar" />
           <button type="button" className="platform-action chat-hide" aria-label="Quitar chat de la Bandeja" title="Quitar chat de la Bandeja"
             disabled={hiding || busy} onClick={() => void hide()}><Icon name="trash" /></button>
           <button type="button" className="chat-details-toggle" aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen((open) => !open)}>{detailsOpen ? 'Cerrar detalles' : 'Detalles'}</button>
@@ -179,7 +197,7 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }
       {!data && !error && <p className="chat-empty" role="status">Cargando conversación…</p>}
       {data && <>
         <div className="chat-history" ref={historyRef} onScroll={(event) => { const el = event.currentTarget; followNewest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
-          {(hasOlder ?? data.hasMore) && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}
+          {hasMore && <button type="button" className="chat-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? 'Cargando…' : 'Cargar mensajes anteriores'}</button>}
           <MessageList messages={messages} group={data.conversation.kind === 'group'} photos={{ token, path: `/api/conversations/${id}/images` }} />
         </div>
         <div className="chat-reply-area" {...quickReplies.handlers} onKeyDown={event => {
@@ -198,7 +216,11 @@ export function Chat({ token, id, onBack, onStageChange, onReplySent, onHidden }
         </div>
       </>}
     </section>
-    {data && <ConversationDetails token={token} id={id} detailsId={detailsId} conversation={data.conversation} toolbar={toolbar} onStageChange={onStageChange && (lead_stage => {
+    {data && <ConversationDetails token={token} id={id} detailsId={detailsId} conversation={data.conversation}
+      channelConnected={channelConnected} operatorName={operatorName} needsReply={needsReply}
+      messageCount={messages.length} hasOlder={hasMore} firstMessageAt={hasMore ? undefined : messages[0]?.occurred_at}
+      lastIncoming={lastIncoming && { text: lastIncoming.body || types[lastIncoming.message_type] || 'Mensaje', at: lastIncoming.occurred_at }}
+      onStageChange={onStageChange && (lead_stage => {
       setData(current => current && { ...current, conversation: { ...current.conversation, lead_stage } });
       setRetry(value => value + 1);
       onStageChange();

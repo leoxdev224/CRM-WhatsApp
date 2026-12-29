@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
+import type { InboxLine } from './Chat.js';
 import { InboxSound } from './InboxSound.js';
 import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
@@ -52,7 +53,8 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
   const isMaster = role === 'platform_admin';
   const [view, setView] = useState<View>(isMaster ? 'companies' : 'inbox');
   const [brand, setBrand] = useState(defaultBrand);
-  const [online, setOnline] = useState<number>();
+  const [lines, setLines] = useState<InboxLine[]>();
+  const online = lines?.filter(line => line.connection_type === 'whatsapp_web' && line.connection_status === 'connected').length;
   const theme = useTheme(userId);
   useEffect(() => {
     if (isMaster) return;
@@ -64,9 +66,9 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
       try {
         const res = await fetch('/api/channels', { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
         if (!res.ok) throw new Error();
-        const data = await res.json() as { channels: { connection_type: string; connection_status: string }[] };
-        if (!controller.signal.aborted) setOnline(data.channels.filter(channel => channel.connection_type === 'whatsapp_web' && channel.connection_status === 'connected').length);
-      } catch { if (!controller.signal.aborted) setOnline(undefined); }
+        const data = await res.json() as { channels: InboxLine[] };
+        if (!controller.signal.aborted) setLines(data.channels);
+      } catch { if (!controller.signal.aborted) setLines(undefined); }
     }
     void loadLines();
     const timer = setInterval(() => void loadLines(), 10_000);
@@ -101,11 +103,11 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
     </aside>
     <main className="workspace">
       {error && <p role="alert" className="global-error workspace-error">{error}</p>}
-      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>}
+      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} lines={lines} /></div>}
       {!isMaster && view === 'leads' && <DailyLeads token={token} />}
       {view === 'channels' && <Channels token={token} />}
       {view === 'diffusion' && !isMaster && <Diffusion token={token} onOpenInternal={() => setView('internal')} />}
-      {view === 'internal' && !isMaster && <div className="workspace-content"><Inbox token={token} onBackToDiffusion={() => setView('diffusion')} /></div>}
+      {view === 'internal' && !isMaster && <div className="workspace-content"><Inbox token={token} lines={lines} onBackToDiffusion={() => setView('diffusion')} /></div>}
       {view === 'quick-replies' && <QuickReplies token={token} master={isMaster} />}
       {isMaster && (view === 'companies' || view === 'operators' || view === 'settings') &&
         <div className="platform-workspace"><Platform key={view} token={token} section={view} /></div>}

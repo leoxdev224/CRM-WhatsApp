@@ -7,6 +7,7 @@ import { CreateOperatorForm } from '../src/Platform.js';
 import { ConversationList } from '../src/Inbox.js';
 import { DemoLeadsReport } from '../src/DailyLeads.js';
 import { MessageList } from '../src/Chat.js';
+import { ConversationDetails } from '../src/ConversationDetails.js';
 import { QuickReplies } from '../src/QuickReplies.js';
 import { insertQuickReply, matchQuickReplies, quickReplyRange } from '../src/quick-replies.js';
 
@@ -46,6 +47,30 @@ test('el historial distingue mensajes y deja claro un envío incierto', () => {
     { id: '2', direction: 'outgoing', message_type: 'text', body: 'Buen día', occurred_at: '2026-01-01T12:01:00Z', sender_external_id: null, delivery_status: null, send_state: 'unknown' },
   ]} />);
   assert.match(html, /Hola/); assert.match(html, /Buen día/); assert.match(html, /Sin confirmar/);
+});
+
+
+test('Detalles muestra datos disponibles, junto con la etapa editable y el formulario de notas', () => {
+  const props = {
+    token: 'prueba', id: '1', detailsId: 'details', onStageChange() {},
+    conversation: { lead_stage: 'converted' as const, contact_name: 'Lucía', contact_phone: '+5491100011111',
+      kind: 'individual', channel_name: 'Ventas', channel_phone: null },
+  };
+  const html = renderToStaticMarkup(<ConversationDetails {...props} channelConnected={true} operatorName="Ana"
+    messageCount={7} hasOlder={false} firstMessageAt="2026-01-01T12:00:00Z"
+    lastIncoming={{ text: 'Hola', at: '2026-01-01T12:00:00Z' }} needsReply />);
+  for (const label of ['Copiar número del cliente', 'Conectada', 'Responsable', 'Ana', 'Primer mensaje',
+    'Último del cliente', 'Hola', 'Sin responder', 'Nueva nota interna', 'Historial de cambios']) {
+    assert.ok(html.includes(label), label);
+  }
+  assert.match(html, /<select[^>]+data-stage="converted"/);
+  assert.match(html, /<textarea/);
+  const paginated = renderToStaticMarkup(<ConversationDetails {...props} channelConnected={false} messageCount={50} hasOlder
+    conversation={{ ...props.conversation, contact_phone: null }} />);
+  assert.match(paginated, /Sin número/);
+  assert.match(paginated, /Desconectada/);
+  assert.match(paginated, /Mensajes cargados/);
+  assert.doesNotMatch(paginated, /Primer mensaje|Copiar número del cliente|Responsable|Sin responder/);
 });
 
 test('la bandeja muestra datos de una conversación y su último mensaje', () => {
