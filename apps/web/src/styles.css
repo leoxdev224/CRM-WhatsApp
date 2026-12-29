@@ -700,7 +700,6 @@ h1, h2, h3 { font-family: inherit; }
 }
 @media (max-width: 570px) { .platform-section { padding: 16px; } }
 
-.campaign-warning { margin: 0 0 16px; padding: 12px 15px; color: var(--warn); background: var(--warn-bg); border: 1px solid var(--border); border-radius: 9px; font-size: .86rem; }
 .campaign-list { list-style: none; margin: 0; padding: 0; }
 .campaign-list li + li { border-top: 1px solid var(--line); }
 .campaign-list button { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; align-items: center; gap: 10px 16px; width: 100%; border: 0; background: none; padding: 14px; text-align: left; color: inherit; font-size: .83rem; }

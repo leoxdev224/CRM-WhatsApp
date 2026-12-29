@@ -251,7 +251,6 @@ export function Campaigns({ token }: { token: string }) {
     <header className="inbox-header campaign-summary-heading"><h1 id="campaigns-title">Campañas</h1>
       {!selected && !editing && <button type="button" className="button-primary" onClick={() => setEditing({ campaign: null })}>Nueva campaña</button>}
     </header>
-    <p className="campaign-warning">WhatsApp Web no es oficial: los envíos masivos pueden provocar el bloqueo de la línea.</p>
     {editing ? <CampaignWizard key={editing.campaign?.id ?? 'new'} token={token} campaign={editing.campaign} close={() => setEditing(null)} saved={id => { setEditing(null); setSelected(id); }} />
       : selected ? <CampaignDetail key={selected} token={token} id={selected} close={() => setSelected(null)} edit={campaign => setEditing({ campaign })} />
         : <>
