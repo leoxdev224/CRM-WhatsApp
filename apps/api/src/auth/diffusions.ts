@@ -65,7 +65,7 @@ export function registerDiffusion(app: FastifyInstance, pool: Pool, operator: pr
     }
     const saved = await transaction(pool, async db => {
       const { rows } = await db.query<{ id: string; provider_account_id: string }>(`
-        SELECT id,provider_account_id FROM channel_accounts WHERE organization_id=$1 AND id=ANY($2::uuid[])
+        SELECT id,provider_account_id FROM channel_accounts WHERE organization_id=$1 AND id=ANY($2::uuid[]) AND archived_at IS NULL
           AND connection_type='whatsapp_web' AND connection_status<>'revoked' AND NOT needs_new_qr
           AND provider_account_id ~ '^[0-9]+@(s[.]whatsapp[.]net|lid)$'
         ORDER BY array_position($2::uuid[],id)

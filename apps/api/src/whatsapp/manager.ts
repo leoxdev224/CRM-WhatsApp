@@ -7,7 +7,7 @@ import { createAuthStore } from './store.js';
 import { claimAccount } from './claim.js';
 import type { WhatsAppIngestion } from './ingestion.js';
 import type { AnyMessageContent, WAMessage, WAMessageUpdate } from '@whiskeysockets/baileys';
-import { checkProxyLocation, closeProxyAgents, createProxyAgents, decryptProxy, proxyIpChangeAssignments, dataImpulseStickyProxy } from './proxy.js';
+import { checkProxyLocation, closeProxyAgents, createProxyAgents, decryptProxy, proxyIpChangeAssignments, verifiedSocks5Proxy } from './proxy.js';
 import type { ProxyAgents } from './proxy.js';
 import { resolveWhatsAppWebVersion } from './version.js';
 
@@ -22,6 +22,8 @@ const RETRY_DELAYS_MS = [5_000, 30_000, 120_000, 600_000];
 const PAIRING_TIMEOUT_MS = 180_000;
 const PROXY_CHECK_INTERVAL_MS = 300_000;
 const SESSION_LOCK_KEY = 842024005;
+
+export class StoredSessionRequired extends Error {}
 
 export class WhatsAppManager {
   private entries = new Map<string, Entry>();
@@ -87,10 +89,10 @@ export class WhatsAppManager {
   }
 
   /** Reintenta con espera creciente. Si el proxy sigue caído, vuelve a programarse (nunca sale sin proxy). */
-  private scheduleRetry(id: string) {
+  private scheduleRetry(id: string, maxAttempts = Infinity, resumeOnly = false) {
     if (this.closing) return;
     const health = this.healthOf(id);
-    if (health.timer) return;
+    if (health.timer || health.attempt >= maxAttempts) return;
     const delay = RETRY_DELAYS_MS[Math.min(health.attempt, RETRY_DELAYS_MS.length - 1)]!;
     health.attempt += 1;
     health.nextRetryAt = Date.now() + delay;
@@ -98,7 +100,9 @@ export class WhatsAppManager {
       health.timer = undefined; health.nextRetryAt = null;
       if (this.closing || this.entries.has(id)) return;
       health.reconnects += 1;
-      void this.start(id).catch(() => { if (this.health.get(id) === health) this.scheduleRetry(id); });
+      void this.start(id, resumeOnly).catch(() => {
+        if (this.health.get(id) === health && !health.terminalState) this.scheduleRetry(id, maxAttempts, resumeOnly);
+      });
     }, delay);
     health.timer.unref();
   }
@@ -195,13 +199,13 @@ export class WhatsAppManager {
     const encrypted = verified?.proxy_encrypted;
     if (!encrypted || !verified.proxy_exit_ip || !verified.proxy_checked_at) {
       health.lastError = 'proxy_required';
-      throw new Error('La línea requiere un proxy sticky probado.');
+      throw new Error('La línea requiere un proxy SOCKS5 probado.');
     }
     const previousIp = verified.proxy_exit_ip;
     let agents: ProxyAgents | undefined;
     try {
-      const config = dataImpulseStickyProxy(decryptProxy(encrypted, id));
-      if (!config) throw new Error('La línea requiere un proxy SOCKS5 sticky.');
+      const config = verifiedSocks5Proxy(decryptProxy(encrypted, id));
+      if (!config) throw new Error('La línea requiere un proxy SOCKS5 válido.');
       const assigned = createProxyAgents(config);
       agents = assigned;
       const check = async () => {
@@ -238,7 +242,7 @@ export class WhatsAppManager {
     }
   }
 
-  async start(id: string) {
+  async start(id: string, resumeOnly = false) {
     if (this.closing) return;
     const previous = this.entries.get(id);
     if (previous?.state === 'duplicate_cleanup_failed') throw new Error('La sesión duplicada necesita revisión.');
@@ -265,18 +269,24 @@ export class WhatsAppManager {
         await closeProxyAgents(entry.proxy);
       })().catch(() => this.reportError('whatsapp_disconnect_state_write_failed')).finally(() => {
         this.closingEntries.delete(id);
-        if (!health.terminalState && this.health.get(id) === health) this.scheduleRetry(id);
+        if (!resumeOnly && !health.terminalState && this.health.get(id) === health) this.scheduleRetry(id);
       });
       this.closingEntries.set(id, settling);
     }, PAIRING_TIMEOUT_MS);
     entry.qrTimer.unref();
     try {
       await this.closingEntries.get(id);
+      if (this.entries.get(id) !== entry) return;
       await this.ensureLock();
       entry.proxy = await this.prepareProxy(id, entry);
       if (this.entries.get(id) !== entry) { await closeProxyAgents(entry.proxy); return; }
       const auth = await createAuthStore(this.pool, id);
       linked = Boolean(auth.state.creds.me);
+      if (resumeOnly && !linked) {
+        health.terminalState = 'needs_new_qr';
+        await this.persistSocketClosed(id, entry, true);
+        throw new StoredSessionRequired();
+      }
       const version = await this.network.resolveVersion(entry.proxy.dispatcher);
       if (this.entries.get(id) !== entry) return;
       // Baileys puede incluir números o material de sesión en sus argumentos.
@@ -315,7 +325,8 @@ export class WhatsAppManager {
       });
       socket.ev.on('connection.update', (update) => {
         if (this.entries.get(id) !== entry) return;
-        if (update.qr) { entry.qr = update.qr; entry.qrAt = Date.now(); entry.state = 'qr'; }
+        const resumeAskedForQr = Boolean(update.qr && resumeOnly);
+        if (update.qr && !resumeOnly) { entry.qr = update.qr; entry.qrAt = Date.now(); entry.state = 'qr'; }
         if (update.connection === 'open' && !entry.claiming) {
           clearTimeout(entry.qrTimer);
           entry.qr = null; entry.state = 'starting';
@@ -338,11 +349,12 @@ export class WhatsAppManager {
             void socket.end(new Error('No se pudo guardar el estado')).catch(() => {});
           });
         }
-        if (update.connection === 'close') {
+        if (update.connection === 'close' || resumeAskedForQr) {
           const rawCode = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
           const code = Number.isInteger(rawCode) ? rawCode : undefined;
-          const revoked = code === DisconnectReason.loggedOut || code === DisconnectReason.badSession;
-          const reason = revoked ? 'session_revoked' : code === undefined ? 'disconnect_unknown' : `disconnect_${code}`;
+          const revoked = code === DisconnectReason.loggedOut;
+          const needsQr = revoked || resumeAskedForQr;
+          const reason = revoked ? 'session_revoked' : resumeAskedForQr ? 'resume_requires_qr' : code === undefined ? 'disconnect_unknown' : `disconnect_${code}`;
           if (entry.state === 'duplicate' || entry.state === 'duplicate_cleanup_failed') {
             this.stopTimers(entry);
             void this.persistSocketClosed(id, entry);
@@ -355,20 +367,26 @@ export class WhatsAppManager {
           this.entries.delete(id);
           const health = this.healthOf(id);
           health.lastError = reason;
-          if (revoked) health.terminalState = 'needs_new_qr';
+          if (needsQr) health.terminalState = 'needs_new_qr';
           const settling = Promise.all([
-            this.persistSocketClosed(id, entry, revoked),
+            this.persistSocketClosed(id, entry, needsQr),
             this.recordClose(id, entry, reason, code), entry.saving, closeProxyAgents(entry.proxy),
+            resumeAskedForQr ? socket.end(undefined) : undefined,
           ]).then(async () => {
-            if (revoked) await this.pool.query('DELETE FROM whatsapp_auth_state WHERE channel_account_id=$1', [id]);
+            if (needsQr) await this.pool.query('DELETE FROM whatsapp_auth_state WHERE channel_account_id=$1', [id]);
           }).catch(() => this.reportError('whatsapp_disconnect_state_write_failed')).finally(() => {
             this.closingEntries.delete(id);
             if (this.closing || this.entries.has(id) || this.health.get(id) !== health) return;
+            if (needsQr) return;
             if (code === DisconnectReason.restartRequired) {
-              void this.start(id).catch(() => { if (this.health.get(id) === health) this.scheduleRetry(id); });
+              void this.start(id, resumeOnly).catch(() => {
+                if (this.health.get(id) === health && !health.terminalState) this.scheduleRetry(id, resumeOnly ? 1 : Infinity, resumeOnly);
+              });
               return;
             }
-            if (wasLinked && (code === undefined || RETRYABLE.has(code))) this.scheduleRetry(id);
+            if (wasLinked && (code === undefined || RETRYABLE.has(code))) this.scheduleRetry(id, resumeOnly ? 1 : Infinity, resumeOnly);
+            // Baileys also uses 500 as a fallback for unclassified stream errors.
+            if (wasLinked && code === DisconnectReason.badSession) this.scheduleRetry(id, 1, true);
           });
           this.closingEntries.set(id, settling);
         }

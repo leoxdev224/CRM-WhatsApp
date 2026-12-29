@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { restoreSession, sessionKey } from './session.js';
 import { Inbox } from './Inbox.js';
+import { InboxSound } from './InboxSound.js';
 import { Channels } from './Channels.js';
 import { Platform } from './Platform.js';
 import { QuickReplies } from './QuickReplies.js';
@@ -9,6 +10,8 @@ import { BrandEditor, BrandMark } from './Branding.js';
 import { brandStyle, defaultBrand, getBrand } from './brand.js';
 import { Icon } from './Icon.js';
 import { Diffusion } from './Diffusion.js';
+import { Campaigns } from './Campaigns.js';
+import { DailyLeads } from './DailyLeads.js';
 import { initials } from './chat-display.js';
 
 function sessionStorageOrNull(): Storage | null {
@@ -19,7 +22,7 @@ function hasSavedSession() {
   try { return !!sessionStorageOrNull()?.getItem(sessionKey); } catch { return false; }
 }
 
-type View = 'inbox' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'campaigns' | 'companies' | 'operators' | 'settings';
+type View = 'inbox' | 'leads' | 'contacts' | 'channels' | 'quick-replies' | 'diffusion' | 'internal' | 'campaigns' | 'companies' | 'operators' | 'settings';
 const operatorBrandPath = '/api/organization/brand';
 
 function useTheme(userId: string) {
@@ -73,7 +76,7 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
   const navigation: { id: View; label: string; icon: Parameters<typeof Icon>[0]['name'] }[] = isMaster
     ? [{ id: 'companies', label: 'Empresas', icon: 'companies' }, { id: 'operators', label: 'Operadores', icon: 'contacts' },
       { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }]
-    : [{ id: 'inbox', label: 'Bandeja', icon: 'inbox' }, { id: 'contacts', label: 'Contactos', icon: 'contacts' },
+    : [{ id: 'inbox', label: 'Bandeja', icon: 'inbox' }, { id: 'leads', label: 'Leads por día', icon: 'campaigns' }, { id: 'contacts', label: 'Contactos', icon: 'contacts' },
       { id: 'channels', label: 'Canales', icon: 'channels' }, { id: 'quick-replies', label: 'Mensajes rápidos', icon: 'quick' },
       { id: 'diffusion', label: 'Difusión', icon: 'campaigns' }, { id: 'campaigns', label: 'Campañas', icon: 'campaigns' }, { id: 'settings', label: 'Ajustes', icon: 'settings' }];
 
@@ -81,12 +84,13 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
     <aside className="sidebar">
       <BrandMark brand={brand} />
       <nav className="side-nav" aria-label="Navegación principal">
-        {navigation.map(item => <button key={item.id} type="button" aria-current={view === item.id ? 'page' : undefined} onClick={() => setView(item.id)}>
+        {navigation.map(item => <button key={item.id} type="button" aria-current={view === item.id || (view === 'internal' && item.id === 'diffusion') ? 'page' : undefined} onClick={() => setView(item.id)}>
           <Icon name={item.icon} />{item.label}
         </button>)}
       </nav>
       <div className="sidebar-bottom">
         {!isMaster && online !== undefined && <p className="online-lines" data-online={online > 0}><span />{online} {online === 1 ? 'línea conectada' : 'líneas conectadas'}</p>}
+        {!isMaster && <InboxSound token={token} />}
         <ThemeButton theme={theme} />
         <details className="profile-menu">
           <summary aria-label={`Menú de ${name}`}><span className="user-avatar" aria-hidden="true">{initials(name)}</span>
@@ -97,9 +101,11 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
     </aside>
     <main className="workspace">
       {error && <p role="alert" className="global-error workspace-error">{error}</p>}
-      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} userId={userId} /></div>}
+      {!isMaster && <div className="workspace-content" hidden={view !== 'inbox'}><Inbox token={token} /></div>}
+      {!isMaster && view === 'leads' && <DailyLeads token={token} />}
       {view === 'channels' && <Channels token={token} />}
-      {view === 'diffusion' && !isMaster && <Diffusion token={token} />}
+      {view === 'diffusion' && !isMaster && <Diffusion token={token} onOpenInternal={() => setView('internal')} />}
+      {view === 'internal' && !isMaster && <div className="workspace-content"><Inbox token={token} onBackToDiffusion={() => setView('diffusion')} /></div>}
       {view === 'quick-replies' && <QuickReplies token={token} master={isMaster} />}
       {isMaster && (view === 'companies' || view === 'operators' || view === 'settings') &&
         <div className="platform-workspace"><Platform key={view} token={token} section={view} /></div>}
@@ -107,11 +113,12 @@ export function Workspace({ token, name, role, userId = name, error, onLogout }:
         <header className="inbox-header"><h1>Ajustes</h1><p>Personalizá la identidad visual de tu empresa.</p></header>
         <BrandEditor token={token} path={operatorBrandPath} onSave={setBrand} />
       </div></div>}
-      {(view === 'contacts' || view === 'campaigns') && <div className="platform-workspace"><div className="platform">
-        <header className="inbox-header"><h1>{view === 'contacts' ? 'Contactos' : 'Campañas'}</h1></header>
+      {!isMaster && view === 'campaigns' && <Campaigns token={token} />}
+      {view === 'contacts' && <div className="platform-workspace"><div className="platform">
+        <header className="inbox-header"><h1>Contactos</h1></header>
         <section className="platform-section pending-feature">
-          <span className="channel-icon"><Icon name={view === 'contacts' ? 'contacts' : 'campaigns'} /></span>
-          <h2>{view === 'contacts' ? 'Agenda de la empresa' : 'Campañas de la empresa'}</h2>
+          <span className="channel-icon"><Icon name="contacts" /></span>
+          <h2>Agenda de la empresa</h2>
           <p>Disponible cuando se integre el módulo.</p>
         </section>
       </div></div>}

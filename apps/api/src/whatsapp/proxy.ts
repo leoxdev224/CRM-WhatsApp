@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { Agent } from 'node:https';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { ProxyAgent, Socks5ProxyAgent } from 'undici';
@@ -40,6 +40,38 @@ export function dataImpulseStickyProxy(config: ProxyConfig, port = config.port):
   if (!login) return null;
   const options = suffix.join('__').split(';').filter((option) => option && !/^(?:sessid|sessttl)[.]/i.test(option));
   return { ...config, port, username: login + '__' + [...options, 'sessttl.120'].join(';') };
+}
+
+const nonPublicProxyIps = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+  ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 3],
+] as const) nonPublicProxyIps.addSubnet(network, prefix);
+
+function customSocks5Proxy(config: ProxyConfig): ProxyConfig | null {
+  return (config.protocol === 'socks5' || config.protocol === 'socks5h') &&
+    isIP(config.host) === 4 && !nonPublicProxyIps.check(config.host) && config.port > 0 &&
+    config.username && config.password ? config : null;
+}
+
+export function parseCustomSocks5Proxy(value: string): ProxyConfig | null {
+  if (value.length > 500 || /[\x00-\x1f\x7f]/.test(value)) return null;
+  if (value.trim().startsWith('socks5://') || value.trim().startsWith('socks5h://')) {
+    const config = parseProxyUrl(value);
+    return config ? customSocks5Proxy(config) : null;
+  }
+  const parts = /^([^:]+):([0-9]+):([^:]+):(.+)$/.exec(value.trim());
+  if (!parts) return null;
+  const [, host, portText, username, password] = parts;
+  const port = Number(portText);
+  if (!host || !username || !password || !Number.isInteger(port) || port > 65535) return null;
+  return customSocks5Proxy({ protocol: 'socks5', host, port, username, password });
+}
+
+export function verifiedSocks5Proxy(config: ProxyConfig): ProxyConfig | null {
+  return config.host === 'gw.dataimpulse.com' ? dataImpulseStickyProxy(config) : customSocks5Proxy(config);
 }
 
 /** $2 es la IP verificada. PostgreSQL evalúa todas las asignaciones sobre la fila anterior. */
